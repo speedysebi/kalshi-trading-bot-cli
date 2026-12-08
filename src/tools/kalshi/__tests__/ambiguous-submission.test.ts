@@ -1,8 +1,17 @@
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test';
 import { generateKeyPairSync } from 'node:crypto';
 import { callKalshiApi, KalshiApiError } from '../api.js';
-import { AmbiguousOrderSubmissionError, batchCreateOrdersV2, findOrdersByClientIds, placeOrderV2, type V2OrderBody } from '../orders-v2.js';
+import type { V2OrderBody } from '../orders-v2.js';
 import { closeDb, getDb } from '../../../db/index.js';
+
+// These tests cover submission and reconciliation, not the mandate. The real
+// mandate reads ~/.kalshi-bot/config.json, so stub it out: otherwise the
+// operator's kill switch (or a missing config on CI) decides the result.
+// Mandate behaviour is covered in risk/__tests__ with an isolated HOME.
+const realMandate = await import('../../../risk/mandate.js');
+mock.module('../../../risk/mandate.js', () => ({ ...realMandate, enforceMandate: () => {} }));
+const { AmbiguousOrderSubmissionError, batchCreateOrdersV2, findOrdersByClientIds, placeOrderV2 } =
+  await import('../orders-v2.js');
 
 const originalFetch = globalThis.fetch;
 const originalKey = process.env.KALSHI_API_KEY;
