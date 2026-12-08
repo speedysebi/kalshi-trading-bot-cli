@@ -41,6 +41,7 @@ export function formatBacktestHuman(result: BacktestResult, opts?: FormatOpts): 
       break;
   }
   lines.push(`Fee model: ${feeHeader}`);
+  lines.push('Execution: assumed fill at Octagon snapshot market probability; bid/ask, depth, slippage and no/partial fills not modeled.');
   lines.push('══════════════════════════════════════════════════════════');
   lines.push('');
 

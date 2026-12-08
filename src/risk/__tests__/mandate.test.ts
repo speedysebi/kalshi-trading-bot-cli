@@ -1,14 +1,12 @@
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { tmpdir } from 'os';
-import { join } from 'path';
-import { rmSync } from 'fs';
-import { enforceMandate, orderNotional, MandateViolation } from '../mandate';
+import { describe, expect, test } from 'bun:test';
+import { join } from 'node:path';
+import { orderNotional } from '../mandate';
 import type { V2OrderBody } from '../../tools/kalshi/orders-v2';
+import { runInIsolatedHome } from '../../__tests__/isolated-home.js';
 
-// bot-config reads/writes config.json under the app dir; isolate via env if
-// supported — otherwise these tests only exercise cap math + defaults, which
-// don't touch the kill switch file state.
-
+// appPath() and config.json bind to the process home at import time. Run
+// mandate checks in child processes so direct `bun test` cannot read the
+// operator's kill switch or alter their config.
 function order(over: Partial<V2OrderBody> = {}): V2OrderBody {
   return {
     ticker: 'KX-T', side: 'bid', count: '1.00', price: '0.5000',
@@ -17,36 +15,62 @@ function order(over: Partial<V2OrderBody> = {}): V2OrderBody {
   };
 }
 
+function runMandateCase(orders: V2OrderBody[], dropLedger = false): { name: string | null; message: string; reasons: string[] } {
+  const script = `
+    const { setBotSetting } = await import(${JSON.stringify(join(import.meta.dir, '../../utils/bot-config.ts'))});
+    const { getDb } = await import(${JSON.stringify(join(import.meta.dir, '../../db/index.ts'))});
+    const { enforceMandate } = await import(${JSON.stringify(join(import.meta.dir, '../mandate.ts'))});
+    setBotSetting('mandate.kill_switch', 'false');
+    const db = getDb(':memory:');
+    if (${JSON.stringify(dropLedger)}) db.exec('DROP TABLE settlements');
+    let result = { name: null, message: '', reasons: [] };
+    try { enforceMandate(${JSON.stringify(orders)}); }
+    catch (error) { result = { name: error?.name ?? null, message: error?.message ?? String(error), reasons: error?.reasons ?? [] }; }
+    console.log('RESULT' + JSON.stringify(result));
+  `;
+  return runInIsolatedHome(script);
+}
+
 describe('orderNotional', () => {
-  test('bid risks price × count', () => {
+  test('bid risks price times count', () => {
     expect(orderNotional(order({ count: '10.00', price: '0.4000' }))).toBeCloseTo(4);
   });
-  test('ask risks (1 - price) × count', () => {
+  test('ask risks one minus price times count', () => {
     expect(orderNotional(order({ side: 'ask', count: '10.00', price: '0.4000' }))).toBeCloseTo(6);
   });
 });
 
 describe('enforceMandate caps', () => {
   test('small order passes default caps', () => {
-    expect(() => enforceMandate([order()])).not.toThrow();
+    expect(runMandateCase([order()]).name).toBeNull();
   });
 
   test('contract cap violation throws with the ticker named', () => {
-    expect(() => enforceMandate([order({ count: '500.00' })])).toThrow(MandateViolation);
-    try {
-      enforceMandate([order({ count: '500.00' })]);
-    } catch (e) {
-      expect((e as MandateViolation).reasons.join(' ')).toContain('KX-T');
-      expect((e as MandateViolation).reasons.join(' ')).toContain('per-order cap');
-    }
+    const result = runMandateCase([order({ count: '500.00' })]);
+    expect(result.name).toBe('MandateViolation');
+    expect(result.reasons.join(' ')).toContain('KX-T');
+    expect(result.reasons.join(' ')).toContain('per-order cap');
   });
 
   test('notional cap violation throws', () => {
-    // 200 contracts @ 0.99 = $198 > default $100 cap (also breaches count cap)
-    expect(() => enforceMandate([order({ count: '200.00', price: '0.9900' })])).toThrow(/at risk/);
+    expect(runMandateCase([order({ count: '200.00', price: '0.9900' })]).message).toContain('at risk');
   });
 
   test('batch: one bad order fails the whole batch', () => {
-    expect(() => enforceMandate([order(), order({ count: '500.00', ticker: 'KX-BAD' })])).toThrow(/KX-BAD/);
+    expect(runMandateCase([order(), order({ count: '500.00', ticker: 'KX-BAD' })]).message).toContain('KX-BAD');
+  });
+
+  test('unavailable settlement ledger blocks an order', () => {
+    expect(runMandateCase([order()], true).message).toContain('ledger is unavailable');
+  });
+
+  test('invalid price and count block an order', () => {
+    expect(runMandateCase([order({ count: 'NaN' })]).message).toContain('invalid order');
+    expect(runMandateCase([order({ price: '1.1' })]).message).toContain('invalid order');
+    expect(runMandateCase([order({ side: 'unknown' as V2OrderBody['side'] })]).message).toContain('invalid order');
+  });
+
+  test('empty batch cannot bypass the order gate', () => {
+    expect(runMandateCase([]).message).toContain('empty order batch');
   });
 });

@@ -12,12 +12,8 @@
  *                                   (measured from the settlements ledger)
  */
 import { getDb } from '../db/index.js';
-import { getBotSetting, setBotSetting } from '../utils/bot-config.js';
+import { readPersistedMandate, setBotSetting } from '../utils/bot-config.js';
 import type { V2OrderBody } from '../tools/kalshi/orders-v2.js';
-
-const DEFAULT_MAX_CONTRACTS = 100;
-const DEFAULT_MAX_NOTIONAL = 100;
-const DEFAULT_MAX_DAILY_LOSS = 50;
 
 export class MandateViolation extends Error {
   constructor(public reasons: string[]) {
@@ -35,32 +31,33 @@ export interface MandateStatus {
   realized_loss_today: number;
 }
 
-function num(key: string, fallback: number): number {
-  const v = getBotSetting(key);
-  return typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : fallback;
-}
-
 /** Realized loss today (positive number = loss), from the settlements ledger. */
 export function realizedLossToday(): number {
-  try {
-    const db = getDb();
-    const today = new Date().toISOString().slice(0, 10);
-    const row = db
-      .prepare(`SELECT COALESCE(SUM(realized_pnl), 0) AS pnl FROM settlements WHERE settled_time >= ?`)
-      .get(`${today}T00:00:00Z`) as { pnl: number };
-    return row.pnl < 0 ? -row.pnl : 0;
-  } catch {
-    return 0; // no DB (tests, fresh install) — the cap simply can't bind yet
+  const db = getDb();
+  const today = new Date().toISOString().slice(0, 10);
+  const row = db
+    .prepare(`SELECT COALESCE(SUM(realized_pnl), 0) AS pnl FROM settlements WHERE settled_time >= ?`)
+    .get(`${today}T00:00:00Z`) as { pnl: number } | null;
+  // A missing or corrupt ledger must never be interpreted as zero loss.
+  if (!row || typeof row.pnl !== 'number' || !Number.isFinite(row.pnl)) {
+    throw new MandateViolation(['daily loss ledger is unavailable']);
   }
+  return row.pnl < 0 ? -row.pnl : 0;
 }
 
 export function getMandateStatus(): MandateStatus {
+  let mandate: ReturnType<typeof readPersistedMandate>;
+  try {
+    mandate = readPersistedMandate();
+  } catch (error) {
+    throw new MandateViolation([error instanceof Error ? error.message : 'bot config is unavailable']);
+  }
   return {
-    kill_switch: getBotSetting('mandate.kill_switch') === true,
-    kill_reason: (getBotSetting('mandate.kill_reason') as string | undefined) || null,
-    max_contracts_per_order: num('mandate.max_contracts_per_order', DEFAULT_MAX_CONTRACTS),
-    max_notional_per_order: num('mandate.max_notional_per_order', DEFAULT_MAX_NOTIONAL),
-    max_daily_loss: num('mandate.max_daily_loss', DEFAULT_MAX_DAILY_LOSS),
+    kill_switch: mandate.kill_switch,
+    kill_reason: mandate.kill_reason || null,
+    max_contracts_per_order: mandate.max_contracts_per_order,
+    max_notional_per_order: mandate.max_notional_per_order,
+    max_daily_loss: mandate.max_daily_loss,
     realized_loss_today: realizedLossToday(),
   };
 }
@@ -88,8 +85,16 @@ export function orderNotional(body: V2OrderBody): number {
  * Called from placeOrderV2 / batchCreateOrdersV2 / amendOrderV2.
  */
 export function enforceMandate(orders: V2OrderBody[]): void {
-  const status = getMandateStatus();
+  let status: MandateStatus;
+  try {
+    status = getMandateStatus();
+  } catch (error) {
+    if (error instanceof MandateViolation) throw error;
+    throw new MandateViolation(['daily loss ledger is unavailable']);
+  }
   const reasons: string[] = [];
+
+  if (orders.length === 0) reasons.push('empty order batch');
 
   if (status.kill_switch) {
     reasons.push(`kill switch is ACTIVE${status.kill_reason ? ` (${status.kill_reason})` : ''} — /resume to lift`);
@@ -100,7 +105,13 @@ export function enforceMandate(orders: V2OrderBody[]): void {
     );
   }
   for (const body of orders) {
-    const count = parseFloat(body.count);
+    const count = Number(body.count);
+    const price = Number(body.price);
+    if (!body.ticker || (body.side !== 'bid' && body.side !== 'ask') ||
+        !Number.isFinite(count) || count <= 0 || !Number.isFinite(price) || price <= 0 || price >= 1) {
+      reasons.push(`${body.ticker || '(unknown ticker)'}: invalid order count or price`);
+      continue;
+    }
     if (count > status.max_contracts_per_order) {
       reasons.push(`${body.ticker}: ${count} contracts > per-order cap ${status.max_contracts_per_order}`);
     }

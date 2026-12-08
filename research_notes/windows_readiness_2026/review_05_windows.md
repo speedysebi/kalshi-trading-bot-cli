@@ -1,0 +1,18 @@
+# Independent Windows and offline review
+
+Reviewed the five research notes and the launcher, setup, environment, telemetry, and CLI paths on 2026-12-08. No credentials or orders were used.
+
+## Conclusions for this implementation pass
+
+1. **Keep the order gate fix first.** `src/utils/bot-config.ts:71-81` substitutes defaults on any config read error; the default kill switch is false (`:43`). Since this laptop has a persisted halt, damaged or missing config must make order placement reject. The order check should read the persisted mandate at placement time rather than trust a cached value. Read-only commands may still present defaults. The separate safety reviewer owns the precise design.
+2. **Make the Windows launcher self-healing.** `start-windows.ps1:12-17` treats any `node_modules` directory as a complete install. Run `bun install --frozen-lockfile` on every launch and stop if it fails. Bun reported no changes on a healthy install in the previous setup turn, so this is a small cost. Acceptance: launch from another working directory with `--version`; a stale/partial install is checked by Bun; a failed install does not start the bot.
+3. **Protect this laptop's no-trading mode explicitly.** The home `.env` has `KALSHI_USE_DEMO=true`, but `src/utils/env.ts:10-17` lets a repo `.env` take precedence and preserves existing process variables; `src/tools/kalshi/api.ts:13` otherwise selects production. The launcher should set `KALSHI_USE_DEMO=true` for its child process unless a future explicit live-mode action is designed and reviewed. The persisted kill switch remains the actual order block. Acceptance: launch with a conflicting parent `KALSHI_USE_DEMO=false` and confirm the child resolves demo; no key values are printed. Avoid an implicit production default in any new Windows flow.
+4. **Disable telemetry for this offline setup without changing product defaults.** `src/index.tsx:21-29` initializes telemetry even for one-shot commands and `src/utils/telemetry.ts:18-22,68-101` can POST and wait at exit. Set `TELEMETRY_ENABLED=false` in this laptop's home `.env` or the safe launcher child environment. Acceptance: a launcher invocation with no credentials does not request the telemetry endpoint. This is a local privacy/offline preference, separate from exchange order safety.
+5. **Describe the setup as intentionally incomplete.** `src/cli.ts:1060-62` opens the wizard when Kalshi credentials are absent, and `src/setup/wizard.ts:349-60` requires them. The present launcher and CLI help work, but first-run TUI does not offer a complete no-key setup. A no-key offline TUI mode would be a larger command/UI change; it is reasonable to defer. Do not mark the laptop exchange-connected or run `init` until the user wants credentials configured.
+
+## Boundaries and checks
+
+- Keep the user's existing `~/.kalshi-bot/config.json` halt, demo setting, and DB intact. Do not inspect secret values, create credentials, start a daemon, or submit demo/live orders.
+- `src/setup/wizard.ts:411-13` defaults demo to false only when the environment lacks a value; the launcher-forced demo value would prevent this for its child. Validate that wizard cancel/restoration does not unset the user's persisted demo value.
+- Run tests under a throwaway home before any unrestricted suite: the test reviewer found that `src/utils/cache.test.ts` can recursively delete the real cache and mandate tests read real config. A launcher smoke check from another directory is safe because `--version` exits before setup.
+- Existing `.env` resolution is intentional for development. The safe launcher may override only `KALSHI_USE_DEMO` and `TELEMETRY_ENABLED` in its child process; avoid changing global environment precedence for other users.

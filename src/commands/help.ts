@@ -50,7 +50,7 @@ Tip: ${p}similar walks the taxonomy from a ticker — same event, then series, t
 
     portfolio: `**${p}portfolio** — Account state
 
-${p}portfolio                    Full overview: positions, P&L, risk snapshot
+${p}portfolio                    Positions, P&L, exposure share, risk snapshot
 ${p}portfolio positions          Open positions with P&L
 ${p}portfolio orders             Resting orders
 ${p}portfolio balance            Account balance
@@ -139,6 +139,9 @@ ${p}backtest --export results.csv         Per-market detail CSV
 ${p}backtest --json                       Machine-readable output
 
 Looks back N days, compares what the model said then to where the market is now.
+P&L assumes fills at Octagon snapshot market probabilities. Historical bid/ask,
+depth, slippage and no/partial fills are not modeled; fees alone do not make
+these returns executable.
 Resolved markets: scored against Kalshi settlement (0 or 100).
 Unresolved markets: mark-to-market vs current Kalshi trading price.
 Per-contract entry: mp/kp come from the per-contract outcome_probabilities on the

@@ -8,12 +8,15 @@ import { join } from 'node:path';
  * config in module state. Both make it unsafe to exercise in-process, so each
  * case runs in a child bun with HOME pointed at a throwaway directory.
  */
-function runInTempHome(home: string): { threw: boolean; after: unknown } {
+function runInTempHome(home: string): { threw: boolean; after: unknown; readFailed: boolean } {
   const script = `
     const { setBotSetting, getBotSetting } = await import(${JSON.stringify(join(process.cwd(), 'src/utils/bot-config.ts'))});
     let threw = false;
     try { setBotSetting('risk.kelly_multiplier', '0.25'); } catch { threw = true; }
-    console.log('RESULT' + JSON.stringify({ threw, after: getBotSetting('risk.kelly_multiplier') }));
+    let after;
+    let readFailed = false;
+    try { after = getBotSetting('risk.kelly_multiplier'); } catch { readFailed = true; }
+    console.log('RESULT' + JSON.stringify({ threw, after, readFailed }));
   `;
   const proc = Bun.spawnSync(['bun', '-e', script], {
     // os.homedir() reads USERPROFILE on Windows and HOME elsewhere; set both so
@@ -35,15 +38,11 @@ describe('setBotSetting', () => {
 
   test('a failed write neither persists nor retains the new value', () => {
     const home = mkdtempSync(join(tmpdir(), 'kalshi-cfg-fail-'));
-    // config.json as a directory makes writeFileSync fail with EISDIR, so
-    // loadBotConfig falls back to defaults and saveBotConfig returns false.
+    // An unreadable config must not be silently replaced with trading-enabled defaults.
     mkdirSync(join(home, '.kalshi-bot', 'config.json'), { recursive: true });
 
     const result = runInTempHome(home);
     expect(result.threw).toBe(true);
-    // The in-memory value must still be the default: loadBotConfig hands out
-    // _cachedConfig by reference, so mutating it in place would leave 0.25 live
-    // for the rest of the process despite the write having failed.
-    expect(result.after).toBe(0.5);
+    expect(result.readFailed).toBe(true);
   });
 });
