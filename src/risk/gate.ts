@@ -1,5 +1,5 @@
 import type { Database } from 'bun:sqlite';
-import type { KalshiMarket } from '../tools/kalshi/types.js';
+import { isTradableMarketStatus, type KalshiMarket } from '../tools/kalshi/types.js';
 import type { KellyResult } from './kelly.js';
 import { getSpreadCents, getVolume24h } from './kelly.js';
 import { isCorrelated } from './correlation.js';
@@ -108,8 +108,8 @@ export function riskGate(params: RiskGateParams): RiskGateResult {
 
   checks.push({
     name: 'market_status',
-    passed: market.status === 'open',
-    reason: market.status === 'open' ? 'Market is open' : `Market status is ${market.status || 'unknown'}`,
+    passed: isTradableMarketStatus(market.status),
+    reason: isTradableMarketStatus(market.status) ? 'Market is open' : `Market status is ${market.status || 'unknown'}`,
   });
 
   // 3. Correlation check — category concentration

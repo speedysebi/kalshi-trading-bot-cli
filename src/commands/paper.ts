@@ -6,6 +6,7 @@
  */
 import type { Database } from 'bun:sqlite';
 import { callKalshiApi, KalshiApiError } from '../tools/kalshi/api.js';
+import { isTradableMarketStatus } from '../tools/kalshi/types.js';
 import { getLatestEdge } from '../db/edge.js';
 import { addHypothesis } from '../db/hypotheses.js';
 
@@ -166,7 +167,7 @@ export async function recordPaperDecision(
     const { market, orderbook } = await fetchSnapshot(input.ticker);
     quoteReceivedAt = Math.floor(Date.now() / 1000);
     quoteAt = quoteTimestamp(orderbook);
-    if (market?.status !== 'active') {
+    if (!isTradableMarketStatus(market?.status)) {
       reason = `Market status is ${String(market?.status ?? 'unknown')}`;
     } else {
       // Kalshi books list bids on each side; buying crosses the opposite bid at its complement.

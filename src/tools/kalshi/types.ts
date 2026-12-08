@@ -198,3 +198,8 @@ export interface KalshiExchangeSchedule {
     maintenance_windows?: Array<{ start_time: string; end_time: string }>;
   }>;
 }
+
+/** Kalshi reports tradable markets as either 'open' or 'active' depending on endpoint. */
+export function isTradableMarketStatus(status: unknown): boolean {
+  return status === 'open' || status === 'active';
+}

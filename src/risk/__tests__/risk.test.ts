@@ -408,6 +408,16 @@ describe('Risk Gate', () => {
     expect(riskGate(params).checks.find((check) => check.name === 'drawdown')?.passed).toBe(false);
   });
 
+  test('treats both open and active as tradable market statuses', () => {
+    upsertEvent(db, { ticker: 'EV-1', category: 'politics', active: 1 });
+    for (const status of ['open', 'active']) {
+      const result = riskGate({
+        ticker: 'MKT-YES', eventTicker: 'EV-1', kelly: makeKelly(), market: makeMarket({ status }), db,
+      });
+      expect(result.checks.find((check) => check.name === 'market_status')?.passed).toBe(true);
+    }
+  });
+
   test('fails when the market is closed or bankroll is invalid', () => {
     upsertEvent(db, { ticker: 'EV-1', category: 'politics', active: 1 });
     const result = riskGate({
