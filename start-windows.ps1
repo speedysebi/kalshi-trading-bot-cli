@@ -16,7 +16,7 @@ $hadTelemetry = Test-Path Env:TELEMETRY_ENABLED
 $telemetryBefore = $env:TELEMETRY_ENABLED
 $exitCode = 1
 try {
-    # This laptop launcher always uses demo. The persisted kill switch is the
+    # This Windows launcher always uses demo. The persisted kill switch is the
     # separate order-placement guard until the owner explicitly lifts it.
     $env:KALSHI_USE_DEMO = 'true'
     $env:TELEMETRY_ENABLED = 'false'

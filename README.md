@@ -39,7 +39,7 @@ bun install
 bun start
 ```
 
-### Windows laptop (PowerShell)
+### Windows (PowerShell)
 
 Install Bun for Windows and reopen PowerShell so `bun --version` works. From this repository's `kalshi-trading-bot-cli` directory, run:
 
@@ -50,7 +50,7 @@ Install Bun for Windows and reopen PowerShell so `bun --version` works. From thi
 .\start-windows.ps1 init
 ```
 
-The launcher checks locked dependencies on every start, forces demo mode, disables telemetry for that run, then passes arguments to the CLI. It restores your PowerShell environment afterward. If PowerShell blocks local scripts, run `powershell -ExecutionPolicy Bypass -File .\start-windows.ps1` for this launch. The setup wizard accepts a `.pem` file path copied from Explorer, including quotes and spaces. Keys and the database are stored in `$HOME\.kalshi-bot\`; keep the private key file on your laptop and out of the repository.
+The launcher checks locked dependencies on every start, forces demo mode, disables telemetry for that run, then passes arguments to the CLI. It restores your PowerShell environment afterward. If PowerShell blocks local scripts, run `powershell -ExecutionPolicy Bypass -File .\start-windows.ps1` for this launch. The setup wizard accepts a `.pem` file path copied from Explorer, including quotes and spaces. Keys and the database are stored in `$HOME\.kalshi-bot\`; keep the private key file on your machine and out of the repository.
 
 The first-run interactive app requires credentials, so use `--help` until you are ready to configure a demo account. The launcher uses the demo exchange even if your shell or local `.env` selects production. `paper buy ...` records a simulated decision; `buy` and `sell` can submit demo orders after credentials are configured and the kill switch is lifted. The `daemon` command maintains caches and ledgers; it does not autonomously place trades. The [readiness checklist](TRADING_BOT_READINESS.md) still has open gates for autonomous live trading.
 
