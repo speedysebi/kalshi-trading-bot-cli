@@ -109,6 +109,9 @@ async function withRetry<T>(fn: () => Promise<T>, context: RetryContext): Promis
     try {
       return await fn();
     } catch (error) {
+      // A POST may have committed even when its acknowledgement was lost. The
+      // caller must reconcile the intent before deciding whether to submit it.
+      if (context.method === 'POST') throw error;
       if (!isRetryable(error) || attempt === MAX_RETRIES) {
         if (attempt > 0 && error instanceof KalshiApiError) {
           // Exhausted retries — write to DLQ

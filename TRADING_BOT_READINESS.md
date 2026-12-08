@@ -2,6 +2,14 @@
 
 Status as of 2026-11-11: **unverified for live autonomy**. `Current` means a source path appears to implement part of the requirement; `Unknown` means no supplied run evidence proves it. Leave boxes unchecked until evidence and an owner are recorded. [Research report](reports/Trading%20bot%20readiness%20and%20Octagon%20replacement.md). Do not promote a gate on code presence alone.
 
+## Implementation progress (2026-11-15)
+
+- **Safe ambiguous submission:** Order POSTs no longer retry automatically. V2 creates use client order IDs, reconcile uncertain responses against paginated exchange orders, and surface unresolved cases. Batch per-order errors are inspected. Fault tests cover timeouts, server errors, pagination, and partial batch results. Still needed: a durable intent ledger, restart reconciliation, and a conclusive policy for delayed exchange visibility.
+- **Fail-closed final risk gate:** Missing or stale drawdown data and invalid risk/order inputs now reject orders where checked. All current create and amend paths invoke the mandate. Still needed: a final placement check against fresh, reconciled exchange account, positions, resting orders, and quotes.
+- **Shadow paper ledger:** Decisions now record displayed price/size, partial and absent fills, rejection reasons, available quote age, and estimated fees; ledger writes are atomic. Still needed: historical quote reconciliation and series-specific fee schedules.
+
+These are implementation steps, not completed readiness gates. The boxes below remain unchecked.
+
 ## P0 — safety and accounting before live orders
 
 - [ ] **Durable order lifecycle** — Current: V2 placement and optional `client_order_id` in `src/tools/kalshi/orders-v2.ts`; no verified complete intent ledger. Acceptance: persist unique intent before POST; require client ID; map exchange order ID, every fill `trade_id`, amend/cancel, fee, position, and settlement; replay duplicate/partial/unknown-ack/restart cases with no duplicate economic effect.

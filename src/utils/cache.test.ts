@@ -1,11 +1,43 @@
-import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
-import { existsSync, mkdirSync, writeFileSync, rmSync } from 'fs';
-import { join } from 'path';
-import { buildCacheKey, readCache, writeCache } from './cache.js';
+import { describe, test, expect } from 'bun:test';
+import { join } from 'node:path';
+import { buildCacheKey } from './cache.js';
+import { runInIsolatedHome } from '../__tests__/isolated-home.js';
 
-import { getAppDir } from './paths.js';
-
-const TEST_CACHE_DIR = join(getAppDir(), 'cache');
+function runCacheCase(caseName: string): { data?: unknown; url?: string; miss?: boolean; fileExists?: boolean } {
+  const modulePath = join(import.meta.dir, 'cache.ts');
+  const script = `
+    const { existsSync, mkdirSync, writeFileSync } = await import('node:fs');
+    const { join } = await import('node:path');
+    const { homedir } = await import('node:os');
+    const { buildCacheKey, readCache, writeCache } = await import(${JSON.stringify(modulePath)});
+    const endpoint = '/prices/';
+    const params = { ticker: 'AAPL', start_date: '2024-01-01', end_date: '2024-12-31', interval: 'day', interval_multiplier: 1 };
+    const url = 'https://api.financialdatasets.ai/prices/?ticker=AAPL&start_date=2024-01-01&end_date=2024-12-31';
+    const filepath = join(homedir(), '.kalshi-bot', 'cache', buildCacheKey(endpoint, params));
+    let result;
+    switch (${JSON.stringify(caseName)}) {
+      case 'roundtrip': {
+        const data = { prices: [{ open: 100, close: 105, high: 106, low: 99 }] };
+        writeCache(endpoint, params, data, url);
+        const cached = readCache(endpoint, params);
+        result = { data: cached?.data, url: cached?.url };
+        break;
+      }
+      case 'miss':
+        result = { miss: readCache(endpoint, params) === null };
+        break;
+      case 'corrupt':
+      case 'invalid': {
+        mkdirSync(join(homedir(), '.kalshi-bot', 'cache', 'prices'), { recursive: true });
+        writeFileSync(filepath, ${JSON.stringify(caseName)} === 'corrupt' ? '{ broken json!!!' : JSON.stringify({ wrong: 'shape' }));
+        result = { miss: readCache(endpoint, params) === null, fileExists: existsSync(filepath) };
+        break;
+      }
+    }
+    console.log('RESULT' + JSON.stringify(result));
+  `;
+  return runInIsolatedHome(script);
+}
 
 // ---------------------------------------------------------------------------
 // buildCacheKey
@@ -49,64 +81,27 @@ describe('buildCacheKey', () => {
 // ---------------------------------------------------------------------------
 
 describe('readCache / writeCache', () => {
-  beforeEach(() => {
-    if (existsSync(TEST_CACHE_DIR)) {
-      rmSync(TEST_CACHE_DIR, { recursive: true });
-    }
-  });
-
-  afterEach(() => {
-    if (existsSync(TEST_CACHE_DIR)) {
-      rmSync(TEST_CACHE_DIR, { recursive: true });
-    }
-  });
-
   test('round-trips data through write then read', () => {
-    const endpoint = '/prices/';
-    const params = { ticker: 'AAPL', start_date: '2024-01-01', end_date: '2024-12-31', interval: 'day', interval_multiplier: 1 };
     const data = { prices: [{ open: 100, close: 105, high: 106, low: 99 }] };
     const url = 'https://api.financialdatasets.ai/prices/?ticker=AAPL&start_date=2024-01-01&end_date=2024-12-31';
-
-    writeCache(endpoint, params, data, url);
-    const cached = readCache(endpoint, params);
-
-    expect(cached).not.toBeNull();
-    expect(cached!.data).toEqual(data);
-    expect(cached!.url).toBe(url);
+    const cached = runCacheCase('roundtrip');
+    expect(cached.data).toEqual(data);
+    expect(cached.url).toBe(url);
   });
 
   test('returns null on cache miss (no file)', () => {
-    const cached = readCache('/prices/', { ticker: 'AAPL', start_date: '2024-01-01', end_date: '2024-12-31' });
-    expect(cached).toBeNull();
+    expect(runCacheCase('miss').miss).toBe(true);
   });
 
   test('returns null and removes file when cache entry is corrupted JSON', () => {
-    const endpoint = '/prices/';
-    const params = { ticker: 'AAPL', start_date: '2024-01-01', end_date: '2024-12-31', interval: 'day', interval_multiplier: 1 };
-
-    const key = buildCacheKey(endpoint, params);
-    const filepath = join(TEST_CACHE_DIR, key);
-    const dir = join(TEST_CACHE_DIR, key.split('/')[0]!);
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(filepath, '{ broken json!!!');
-
-    const cached = readCache(endpoint, params);
-    expect(cached).toBeNull();
-    expect(existsSync(filepath)).toBe(false);
+    const result = runCacheCase('corrupt');
+    expect(result.miss).toBe(true);
+    expect(result.fileExists).toBe(false);
   });
 
   test('returns null and removes file when cache entry has invalid structure', () => {
-    const endpoint = '/prices/';
-    const params = { ticker: 'AAPL', start_date: '2024-01-01', end_date: '2024-12-31', interval: 'day', interval_multiplier: 1 };
-
-    const key = buildCacheKey(endpoint, params);
-    const filepath = join(TEST_CACHE_DIR, key);
-    const dir = join(TEST_CACHE_DIR, key.split('/')[0]!);
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(filepath, JSON.stringify({ wrong: 'shape' }));
-
-    const cached = readCache(endpoint, params);
-    expect(cached).toBeNull();
-    expect(existsSync(filepath)).toBe(false);
+    const result = runCacheCase('invalid');
+    expect(result.miss).toBe(true);
+    expect(result.fileExists).toBe(false);
   });
 });

@@ -17,7 +17,7 @@ export interface ScoredSignal {
   market_ticker: string;
   series_category: string;
   model_prob: number;         // 0-100 (Octagon model % from N days ago)
-  market_then: number;        // 0-100 (Kalshi trading price N days ago, from Octagon snapshot)
+  market_then: number;        // 0-100 (observed market probability in Octagon snapshot; not a verified fill)
   market_now: number;         // 0-100 (settlement for resolved, current price for unresolved)
   resolved: boolean;
   /**
@@ -96,6 +96,8 @@ export interface BacktestResult {
    * unchanged — opt in with --fees taker.
    */
   fee_model: 'none' | 'taker' | 'maker';
+  /** Historical P&L assumes an entry fill at the snapshot market probability. */
+  execution_assumption: 'assumed_fill_at_snapshot_market_probability';
   /** P&L net of fees when fee_model != 'none', else equal to flat_bet_pnl. */
   flat_bet_pnl_net: number;
   flat_bet_roi_net: number;

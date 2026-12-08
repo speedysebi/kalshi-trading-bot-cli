@@ -55,7 +55,7 @@ import { addHypothesis, resolveHypothesis, listHypotheses, scoreboard, formatHyp
 import { getMandateStatus, formatMandateHuman, activateKillSwitch, deactivateKillSwitch, MandateViolation } from '../risk/mandate.js';
 import { needsBearCheck, runBearCheck, formatBearCheck, type BearCheckLlm } from '../eval/bear-check.js';
 import { formatIndependenceNote, type ModelProvenance } from '../scan/model-independence.js';
-import { openPaperPosition, settlePaperPositions, listPaperPositions, paperSummary, formatPaperHuman, winningSide } from './paper.js';
+import { recordPaperDecision, settlePaperPositions, listPaperPositions, paperSummary, formatPaperHuman, winningSide } from './paper.js';
 import { computeVariantLeaderboard, formatVariantLeaderboard } from '../backtest/variants.js';
 
 /** Fast-model structured-output wrapper for the bear check. */
@@ -284,14 +284,12 @@ export async function executeSlashCommand(command: string | undefined, args: str
         const priceStr = rest.find((r) => /^\d+$/.test(r));
         const validation = validateTradeArgs(countStr, priceStr);
         if ('error' in validation) return { output: validation.error };
-        let entry = validation.price;
-        if (entry === undefined) {
-          const quote = await fetchMarketQuote(ticker.toUpperCase(), sub, side);
-          if ('error' in quote) return { output: quote.error };
-          entry = quote.cents;
-        }
-        const id = openPaperPosition(db, { ticker: ticker.toUpperCase(), action: sub, side, count: validation.count, priceCents: entry });
-        return { output: `Paper position #${id}: ${sub.toUpperCase()} ${side.toUpperCase()} x${validation.count} ${ticker.toUpperCase()} @ ${entry}¢ (no exchange order). Settles automatically when the market resolves.` };
+        const decision = await recordPaperDecision(db, {
+          ticker: ticker.toUpperCase(), action: sub, side,
+          count: validation.count, limitPrice: validation.price,
+        });
+        if (!decision.positionId) return { output: `Paper ${decision.status}: ${decision.reason ?? 'No hypothetical fill'} (decision logged; no exchange order).` };
+        return { output: `Paper position #${decision.positionId}: ${decision.status} ${sub.toUpperCase()} ${side.toUpperCase()} x${decision.filledCount}/${validation.count} ${ticker.toUpperCase()} @ ${decision.displayedPrice}¢, estimated fee $${decision.estimatedFee?.toFixed(2)} (no exchange order).` };
       }
       // default: settle pass + view
       return {

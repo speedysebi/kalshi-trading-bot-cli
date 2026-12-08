@@ -145,7 +145,8 @@ export async function handleBacktest(args: ParsedArgs): Promise<CLIResponse<Back
             const vol = contractVolume(perMarket);
             if (vol === null) { signalsDroppedNoVolume++; continue; }
             if (vol < minVolume) continue;
-            // Price is marketThen (the price you'd transact at for a resolved bet).
+            // The snapshot probability is an assumed entry fill; no historical
+            // executable quote or order book verifies this price.
             if (marketThen < minPrice || marketThen > maxPrice) continue;
 
             // P&L and capital per $1 face value.
@@ -324,6 +325,7 @@ export async function handleBacktest(args: ParsedArgs): Promise<CLIResponse<Back
     universe_size: universe.events.length,
     universe_description: universe.description,
     fee_model: feeModel,
+    execution_assumption: 'assumed_fill_at_snapshot_market_probability',
     flat_bet_pnl_net: flatBetPnlNet,
     flat_bet_roi_net: flatBetRoiNet,
     subscription_notice: subscriptionNotice,

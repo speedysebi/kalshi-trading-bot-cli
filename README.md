@@ -39,6 +39,21 @@ bun install
 bun start
 ```
 
+### Windows laptop (PowerShell)
+
+Install Bun for Windows and reopen PowerShell so `bun --version` works. From this repository's `kalshi-trading-bot-cli` directory, run:
+
+```powershell
+.\start-windows.ps1 --version
+.\start-windows.ps1 --help
+# When you are ready to configure demo credentials:
+.\start-windows.ps1 init
+```
+
+The launcher checks locked dependencies on every start, forces demo mode, disables telemetry for that run, then passes arguments to the CLI. It restores your PowerShell environment afterward. If PowerShell blocks local scripts, run `powershell -ExecutionPolicy Bypass -File .\start-windows.ps1` for this launch. The setup wizard accepts a `.pem` file path copied from Explorer, including quotes and spaces. Keys and the database are stored in `$HOME\.kalshi-bot\`; keep the private key file on your laptop and out of the repository.
+
+The first-run interactive app requires credentials, so use `--help` until you are ready to configure a demo account. The launcher uses the demo exchange even if your shell or local `.env` selects production. `paper buy ...` records a simulated decision; `buy` and `sell` can submit demo orders after credentials are configured and the kill switch is lifted. The `daemon` command maintains caches and ledgers; it does not autonomously place trades. The [readiness checklist](TRADING_BOT_READINESS.md) still has open gates for autonomous live trading.
+
 ### Where things live
 
 - **Config, cache, SQLite DB:** `~/.kalshi-bot/`
@@ -370,9 +385,10 @@ Does the model find real edge? Look back N days, compare what the model said the
 
 **Methodology (matches Supabase reference):**
 - Per-contract `mp`/`kp` come from `outcome_probabilities` on each Octagon snapshot — no event-level fallback.
-- Tradeability gate uses per-contract `volume`/`volume_24h` from the snapshot when present; falls back to Kalshi lifetime volume for pre-API-change cached snapshots.
+- Tradeability gate requires per-contract `volume`/`volume_24h` from the snapshot; signals without either field are dropped.
 - `--min-edge` defaults to 0.5pp so the 0-5% edge bucket stays visible; each signal is tagged with an `edge_bucket` label (`0-5%`, `5-10%`, ..., `90%+`).
 - `flat_bet_roi` is capital-weighted: `sum(pnl) / sum(capital)`, where `capital = kp/100` for YES edges and `(100 - kp)/100` for NO edges.
+- Historical P&L assumes fills at Octagon snapshot market probabilities. Historical bid/ask, depth, slippage, and no/partial fills are not modeled, so these are not verified executable returns. `--fees taker` adds an estimated fee but does not establish fillability.
 
 ```bash
 kalshi backtest                              # 15-day lookback (default)
