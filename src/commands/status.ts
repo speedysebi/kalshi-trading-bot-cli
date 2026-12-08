@@ -1,7 +1,7 @@
 import { callKalshiApi } from '../tools/kalshi/api.js';
 import { PROVIDERS } from '../providers.js';
 import { getDefaultModelForProvider } from '../utils/model.js';
-import { getBotSetting } from '../utils/bot-config.js';
+import { getMandateStatus } from '../risk/mandate.js';
 
 /** Keep the live/demo and kill-switch warnings together across status views. */
 export function formatSafetyStatus(demo: boolean, killSwitch: boolean, reason?: string): string[] {
@@ -72,14 +72,18 @@ export async function handleStatus(): Promise<string> {
   lines.push(hasTavily ? '✓ TAVILY_API_KEY set (web search enabled)' : '  TAVILY_API_KEY not set (web search disabled — optional)');
 
   // 6. Exchange mode and local order halt
-  const killSwitch = getBotSetting('mandate.kill_switch') === true;
-  const killReason = getBotSetting('mandate.kill_reason');
-  lines.push(...formatSafetyStatus(
-    process.env.KALSHI_USE_DEMO === 'true',
-    killSwitch,
-    typeof killReason === 'string' ? killReason : undefined,
-  ));
-  if (killSwitch) allGood = false;
+  // Read the mandate exactly as order enforcement does, so status never
+  // reports "inactive" while orders are actually being refused.
+  const demo = process.env.KALSHI_USE_DEMO === 'true';
+  try {
+    const mandate = getMandateStatus();
+    lines.push(...formatSafetyStatus(demo, mandate.kill_switch, mandate.kill_reason ?? undefined));
+    if (mandate.kill_switch) allGood = false;
+  } catch (error) {
+    lines.push(formatSafetyStatus(demo, false)[0]);
+    lines.push(`⛔ Order gate unavailable — ${error instanceof Error ? error.message : String(error)} (new orders blocked)`);
+    allGood = false;
+  }
 
   lines.push('');
   lines.push(allGood
