@@ -1,4 +1,6 @@
 import { existsSync } from 'fs';
+import { homedir } from 'node:os';
+import { join, win32 } from 'node:path';
 import { config } from 'dotenv';
 import { ApiKeyInputComponent, createProviderSelector } from '../components/index.js';
 import { VimSelectList } from '../components/select-list.js';
@@ -358,14 +360,15 @@ export class SetupWizardController {
   private handlePrivateKeySubmit(value: string | null) {
     if (!value) return; // Required
 
-    const trimmed = value.trim();
+    // Explorer's "Copy as path" includes quotes around paths with spaces.
+    const trimmed = value.trim().replace(/^"(.*)"$/, '$1');
 
     // Check if it's a file path
-    if (trimmed.endsWith('.pem') || trimmed.startsWith('/') || trimmed.startsWith('~') || trimmed.startsWith('.')) {
-      // Expand ~ to home
-      const expanded = trimmed.startsWith('~')
-        ? trimmed.replace('~', process.env.HOME ?? '')
-        : trimmed;
+    if (/\.pem$/i.test(trimmed) || trimmed.startsWith('/') || trimmed.startsWith('~') || trimmed.startsWith('.') || win32.isAbsolute(trimmed)) {
+      const expanded = trimmed === '~' ? homedir()
+        : trimmed.startsWith('~/') || trimmed.startsWith('~\\')
+          ? join(homedir(), trimmed.slice(2))
+          : trimmed;
 
       if (!existsSync(expanded)) {
         this.stepError = `File not found: ${expanded}`;

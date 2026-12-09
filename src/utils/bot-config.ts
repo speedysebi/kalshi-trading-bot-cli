@@ -1,4 +1,5 @@
-import { readFileSync, writeFileSync, mkdirSync } from 'fs';
+import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'fs';
+import { randomUUID } from 'node:crypto';
 import { dirname } from 'path';
 import { appPath } from './paths.js';
 
@@ -49,6 +50,45 @@ const CONFIG_PATH = appPath('config.json');
 // In-memory cache to avoid re-reading config.json on every getBotSetting call
 let _cachedConfig: BotConfig | null = null;
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function readConfigFile(): Record<string, unknown> | null {
+  let raw: string;
+  try {
+    raw = readFileSync(CONFIG_PATH, 'utf-8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw new Error('Bot config is unreadable', { cause: error });
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    throw new Error('Bot config contains invalid JSON', { cause: error });
+  }
+  if (!isRecord(parsed)) throw new Error('Bot config must be a JSON object');
+  return parsed;
+}
+
+/** Read the mandate afresh for each order; cached UI defaults never authorize trading. */
+export function readPersistedMandate(): BotConfig['mandate'] {
+  const config = readConfigFile();
+  if (!config) throw new Error('Bot config is missing');
+  if (!isRecord(config.mandate)) throw new Error('Bot config mandate is missing');
+  const mandate = config.mandate;
+  if (typeof mandate.kill_switch !== 'boolean') throw new Error('Bot config mandate.kill_switch is invalid');
+  if (typeof mandate.kill_reason !== 'string') throw new Error('Bot config mandate.kill_reason is invalid');
+  for (const key of ['max_contracts_per_order', 'max_notional_per_order', 'max_daily_loss'] as const) {
+    const value = mandate[key];
+    if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+      throw new Error(`Bot config mandate.${key} is invalid`);
+    }
+  }
+  return mandate as unknown as BotConfig['mandate'];
+}
+
 function deepMerge(defaults: Record<string, unknown>, overrides: Record<string, unknown>): Record<string, unknown> {
   const result: Record<string, unknown> = { ...defaults };
   for (const key of Object.keys(overrides)) {
@@ -70,24 +110,29 @@ function deepMerge(defaults: Record<string, unknown>, overrides: Record<string, 
 
 export function loadBotConfig(): BotConfig {
   if (_cachedConfig) return _cachedConfig;
-  try {
-    const raw = readFileSync(CONFIG_PATH, 'utf-8');
-    const parsed = JSON.parse(raw);
-    _cachedConfig = deepMerge(DEFAULTS as unknown as Record<string, unknown>, parsed) as unknown as BotConfig;
-    return _cachedConfig;
-  } catch {
-    _cachedConfig = structuredClone(DEFAULTS);
-    return _cachedConfig;
-  }
+  const parsed = readConfigFile();
+  _cachedConfig = parsed
+    ? deepMerge(DEFAULTS as unknown as Record<string, unknown>, parsed) as unknown as BotConfig
+    : structuredClone(DEFAULTS);
+  return _cachedConfig;
 }
 
 export function saveBotConfig(config: BotConfig): boolean {
+  const tempPath = `${CONFIG_PATH}.${process.pid}.${randomUUID()}.tmp`;
   try {
     mkdirSync(dirname(CONFIG_PATH), { recursive: true });
-    writeFileSync(CONFIG_PATH, JSON.stringify(config, null, 2) + '\n');
+    const fd = openSync(tempPath, 'wx');
+    try {
+      writeFileSync(fd, JSON.stringify(config, null, 2) + '\n');
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+    renameSync(tempPath, CONFIG_PATH);
     _cachedConfig = config;
     return true;
   } catch {
+    try { rmSync(tempPath, { force: true }); } catch { /* preserve original write error */ }
     return false;
   }
 }
@@ -178,7 +223,11 @@ export function setBotSetting(dotKey: string, rawValue: string): { oldValue: unk
     newValue = rawValue;
   }
 
-  const current = loadBotConfig();
+  // A damaged file must not be overwritten from a previously cached copy.
+  const parsed = readConfigFile();
+  const current = parsed
+    ? deepMerge(DEFAULTS as unknown as Record<string, unknown>, parsed) as unknown as BotConfig
+    : structuredClone(DEFAULTS);
   const oldValue = walkGet(current as unknown as Record<string, unknown>, keys);
 
   // Mutate a clone, not the cached object: loadBotConfig() hands back

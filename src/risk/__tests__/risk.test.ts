@@ -257,6 +257,10 @@ describe('Risk Gate', () => {
 
   beforeEach(() => {
     db = createDb(':memory:');
+    insertRiskSnapshot(db, {
+      timestamp: Math.floor(Date.now() / 1000),
+      drawdown_current: 0.05,
+    });
     for (const key of Object.keys(mockApiResponses)) {
       delete mockApiResponses[key];
     }
@@ -291,7 +295,7 @@ describe('Risk Gate', () => {
     });
 
     expect(result.passed).toBe(true);
-    expect(result.checks).toHaveLength(5);
+    expect(result.checks).toHaveLength(7);
     expect(result.checks.every((c) => c.passed)).toBe(true);
   });
 
@@ -374,6 +378,7 @@ describe('Risk Gate', () => {
 
   test('fails when drawdown exceeds limit', () => {
     upsertEvent(db, { ticker: 'EV-1', category: 'politics', active: 1 });
+    db.exec('DELETE FROM risk_snapshots');
 
     insertRiskSnapshot(db, {
       timestamp: Math.floor(Date.now() / 1000),
@@ -391,6 +396,50 @@ describe('Risk Gate', () => {
     expect(result.passed).toBe(false);
     const ddCheck = result.checks.find((c) => c.name === 'drawdown');
     expect(ddCheck!.passed).toBe(false);
+  });
+
+  test('fails when the drawdown snapshot is missing or stale', () => {
+    upsertEvent(db, { ticker: 'EV-1', category: 'politics', active: 1 });
+    db.exec('DELETE FROM risk_snapshots');
+    const params = { ticker: 'MKT-YES', eventTicker: 'EV-1', kelly: makeKelly(), market: makeMarket(), db };
+    expect(riskGate(params).checks.find((check) => check.name === 'drawdown')?.passed).toBe(false);
+
+    insertRiskSnapshot(db, { timestamp: Math.floor(Date.now() / 1000) - 301, drawdown_current: 0.01 });
+    expect(riskGate(params).checks.find((check) => check.name === 'drawdown')?.passed).toBe(false);
+  });
+
+  test('treats both open and active as tradable market statuses', () => {
+    upsertEvent(db, { ticker: 'EV-1', category: 'politics', active: 1 });
+    for (const status of ['open', 'active']) {
+      const result = riskGate({
+        ticker: 'MKT-YES', eventTicker: 'EV-1', kelly: makeKelly(), market: makeMarket({ status }), db,
+      });
+      expect(result.checks.find((check) => check.name === 'market_status')?.passed).toBe(true);
+    }
+  });
+
+  test('fails when the market is closed or bankroll is invalid', () => {
+    upsertEvent(db, { ticker: 'EV-1', category: 'politics', active: 1 });
+    const result = riskGate({
+      ticker: 'MKT-YES', eventTicker: 'EV-1',
+      kelly: makeKelly({ availableBankroll: Number.NaN }),
+      market: makeMarket({ status: 'closed' }), db,
+    });
+    expect(result.checks.find((check) => check.name === 'market_status')?.passed).toBe(false);
+    expect(result.checks.find((check) => check.name === 'kelly')?.passed).toBe(false);
+  });
+
+  test('fails on invalid limits, an impossible bankroll, or crossed quotes', () => {
+    upsertEvent(db, { ticker: 'EV-1', category: 'politics', active: 1 });
+    const result = riskGate({
+      ticker: 'MKT-YES', eventTicker: 'EV-1',
+      kelly: makeKelly({ availableBankroll: 0 }),
+      market: makeMarket({ yes_bid: 60, yes_ask: 55, yes_bid_dollars: '0.60', yes_ask_dollars: '0.55' }),
+      db, config: { maxPerCategory: 0 },
+    });
+    expect(result.checks.find((check) => check.name === 'configuration')?.passed).toBe(false);
+    expect(result.checks.find((check) => check.name === 'kelly')?.passed).toBe(false);
+    expect(result.checks.find((check) => check.name === 'liquidity')?.passed).toBe(false);
   });
 });
 

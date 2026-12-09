@@ -1,5 +1,5 @@
 import type { Database } from 'bun:sqlite';
-import type { KalshiMarket } from '../tools/kalshi/types.js';
+import { isTradableMarketStatus, type KalshiMarket } from '../tools/kalshi/types.js';
 import type { KellyResult } from './kelly.js';
 import { getSpreadCents, getVolume24h } from './kelly.js';
 import { isCorrelated } from './correlation.js';
@@ -14,6 +14,7 @@ export interface RiskConfig {
   maxTotalPositions?: number;  // default 10
   maxDrawdownPct?: number;     // default 0.20
   maxPositionPct?: number;     // default 0.10
+  maxSnapshotAgeSeconds?: number; // default 300
 }
 
 export interface RiskGateParams {
@@ -37,7 +38,7 @@ export interface RiskGateResult {
 }
 
 /**
- * 5-check pre-execution risk gate. All checks must pass.
+ * Pre-execution risk gate. All checks must pass.
  */
 export function riskGate(params: RiskGateParams): RiskGateResult {
   const { ticker, eventTicker, kelly, market, db, config } = params;
@@ -48,18 +49,39 @@ export function riskGate(params: RiskGateParams): RiskGateResult {
   const maxTotalPositions = config?.maxTotalPositions ?? (getBotSetting('risk.max_positions') as number);
   const maxDrawdownPct = config?.maxDrawdownPct ?? (getBotSetting('risk.max_drawdown') as number);
   const maxPositionPct = config?.maxPositionPct ?? (getBotSetting('risk.max_position_pct') as number);
+  const maxSnapshotAgeSeconds = config?.maxSnapshotAgeSeconds ?? 300;
 
   const checks: RiskCheck[] = [];
+  const limitsValid = [maxSpreadCents, minVolume24h, maxPerCategory, maxTotalPositions,
+    maxDrawdownPct, maxPositionPct, maxSnapshotAgeSeconds].every((value) => Number.isFinite(value))
+    && maxSpreadCents >= 0 && minVolume24h >= 0
+    && Number.isInteger(maxPerCategory) && maxPerCategory > 0
+    && Number.isInteger(maxTotalPositions) && maxTotalPositions > 0
+    && maxDrawdownPct > 0 && maxDrawdownPct <= 1
+    && maxPositionPct > 0 && maxPositionPct <= 1
+    && maxSnapshotAgeSeconds > 0;
+  checks.push({
+    name: 'configuration',
+    passed: limitsValid,
+    reason: limitsValid ? 'Risk limits are valid' : 'Risk limits are missing or invalid',
+  });
 
   // 1. Kelly check — contracts > 0 and dollar amount within position limit
   // Re-check against maxPositionPct independently (kelly.ts uses its own default which may differ)
   const kellyMaxDollar = Math.floor(kelly.availableBankroll * maxPositionPct);
-  const kellyWithinLimit = kelly.dollarAmountCents <= kellyMaxDollar;
-  const kellyPassed = kelly.contracts > 0 && kellyWithinLimit;
+  const kellyKnown = [kelly.contracts, kelly.dollarAmountCents, kelly.availableBankroll,
+    kelly.cashBalance, kelly.portfolioValue, kelly.openExposure, kelly.entryPriceCents].every(
+    (value) => Number.isFinite(value) && value >= 0,
+  ) && kelly.availableBankroll > 0 && kelly.dollarAmountCents > 0
+    && kelly.entryPriceCents > 0 && kelly.entryPriceCents < 100;
+  const kellyWithinLimit = kellyKnown && kelly.dollarAmountCents <= kellyMaxDollar;
+  const kellyPassed = kellyKnown && kelly.contracts > 0 && kellyWithinLimit;
   checks.push({
     name: 'kelly',
     passed: kellyPassed,
-    reason: kelly.contracts === 0
+    reason: !kellyKnown
+      ? 'Bankroll or sizing is unavailable'
+      : kelly.contracts === 0
       ? (kelly.skippedReason
         ? `Kelly produced 0 contracts: ${kelly.skippedReason}`
         : `Kelly produced 0 contracts for ${ticker}`)
@@ -70,9 +92,9 @@ export function riskGate(params: RiskGateParams): RiskGateResult {
 
   // 2. Liquidity check — spread and volume (using dollar-aware spread)
   const spreadCents = getSpreadCents(market);
-  const spreadOk = spreadCents < maxSpreadCents;
+  const spreadOk = Number.isFinite(spreadCents) && spreadCents >= 0 && spreadCents < maxSpreadCents;
   const vol24h = getVolume24h(market);
-  const volumeOk = vol24h >= minVolume24h;
+  const volumeOk = Number.isFinite(vol24h) && vol24h >= 0 && vol24h >= minVolume24h;
   const liquidityPassed = spreadOk && volumeOk;
   checks.push({
     name: 'liquidity',
@@ -84,38 +106,61 @@ export function riskGate(params: RiskGateParams): RiskGateResult {
         : `Spread ${spreadCents}¢, volume ${vol24h} OK`,
   });
 
+  checks.push({
+    name: 'market_status',
+    passed: isTradableMarketStatus(market.status),
+    reason: isTradableMarketStatus(market.status) ? 'Market is open' : `Market status is ${market.status || 'unknown'}`,
+  });
+
   // 3. Correlation check — category concentration
-  const correlated = isCorrelated(eventTicker, db, maxPerCategory);
+  let correlated = true;
+  let correlationAvailable = false;
+  try {
+    correlated = isCorrelated(eventTicker, db, maxPerCategory);
+    correlationAvailable = true;
+  } catch { /* Unavailable local state cannot authorize an order. */ }
   checks.push({
     name: 'correlation',
-    passed: !correlated,
-    reason: correlated
+    passed: correlationAvailable && !correlated,
+    reason: !correlationAvailable
+      ? 'Position correlation state is unavailable'
+      : correlated
       ? `Category for ${eventTicker} already has ${maxPerCategory}+ open positions`
       : `Category concentration within limit`,
   });
 
   // 4. Concentration check — total open positions
-  const openPositions = getOpenPositions(db);
-  const concentrationPassed = openPositions.length < maxTotalPositions;
+  let openPositionsCount: number | null = null;
+  try { openPositionsCount = getOpenPositions(db).length; } catch { /* Fail closed. */ }
+  const concentrationPassed = openPositionsCount !== null && openPositionsCount < maxTotalPositions;
   checks.push({
     name: 'concentration',
     passed: concentrationPassed,
-    reason: concentrationPassed
-      ? `${openPositions.length} open positions < max ${maxTotalPositions}`
-      : `${openPositions.length} open positions >= max ${maxTotalPositions}`,
+    reason: openPositionsCount === null
+      ? 'Position state is unavailable'
+      : concentrationPassed
+        ? `${openPositionsCount} open positions < max ${maxTotalPositions}`
+        : `${openPositionsCount} open positions >= max ${maxTotalPositions}`,
   });
 
   // 5. Drawdown check — current drawdown vs limit
-  const snapshot = getLatestSnapshot(db);
-  const drawdownPassed = snapshot?.drawdown_current == null || snapshot.drawdown_current < maxDrawdownPct;
+  let snapshot: ReturnType<typeof getLatestSnapshot> = null;
+  try { snapshot = getLatestSnapshot(db); } catch { /* Fail closed. */ }
+  const now = Math.floor(Date.now() / 1000);
+  const snapshotFresh = !!snapshot && Number.isFinite(snapshot.timestamp)
+    && snapshot.timestamp <= now && now - snapshot.timestamp <= maxSnapshotAgeSeconds;
+  const drawdownKnown = snapshotFresh && snapshot?.drawdown_current != null
+    && Number.isFinite(snapshot.drawdown_current) && snapshot.drawdown_current >= 0;
+  const drawdown = snapshot?.drawdown_current;
+  const drawdownPassed = drawdownKnown && drawdown != null && drawdown < maxDrawdownPct;
   checks.push({
     name: 'drawdown',
     passed: drawdownPassed,
-    reason: snapshot?.drawdown_current == null
-      ? 'No snapshot yet — first trade allowed'
-      : snapshot.drawdown_current < maxDrawdownPct
-        ? `Drawdown ${(snapshot.drawdown_current * 100).toFixed(1)}% < max ${maxDrawdownPct * 100}%`
-        : `Drawdown ${(snapshot.drawdown_current * 100).toFixed(1)}% >= max ${maxDrawdownPct * 100}%`,
+    reason: !drawdownKnown
+      ? 'Drawdown snapshot is missing, stale, or invalid'
+      : drawdown != null && drawdown < maxDrawdownPct
+        ? `Drawdown ${(drawdown * 100).toFixed(1)}% < max ${maxDrawdownPct * 100}%`
+        : `Drawdown ${((drawdown ?? 0) * 100).toFixed(1)}% >= max ${maxDrawdownPct * 100}%`,
   });
 
   return {

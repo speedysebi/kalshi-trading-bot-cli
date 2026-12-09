@@ -177,6 +177,29 @@ export function migrate(db: Database): void {
     CREATE INDEX IF NOT EXISTS idx_paper_status
       ON paper_positions(status, opened_at DESC);
 
+    CREATE TABLE IF NOT EXISTS paper_decisions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      ticker TEXT NOT NULL,
+      action TEXT NOT NULL,
+      side TEXT NOT NULL,
+      requested_count REAL NOT NULL,
+      limit_price REAL,
+      observed_at INTEGER NOT NULL,
+      quote_at INTEGER,
+      quote_age_seconds INTEGER,
+      displayed_price REAL,
+      displayed_size REAL,
+      filled_count REAL NOT NULL DEFAULT 0,
+      fill_rule TEXT NOT NULL,
+      estimated_fee REAL,
+      status TEXT NOT NULL CHECK (status IN ('filled', 'partial', 'no_fill', 'rejected')),
+      reject_reason TEXT,
+      paper_position_id INTEGER REFERENCES paper_positions(id)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_paper_decisions_time
+      ON paper_decisions(observed_at DESC);
+
     CREATE TABLE IF NOT EXISTS hypotheses (
       -- Falsifiable-claim registry (Vibe-Trading pattern). Market-bound
       -- hypotheses (ticker + predicted_side) are auto-resolved by
@@ -346,5 +369,10 @@ export function migrate(db: Database): void {
   const historyCols = db.query(`PRAGMA table_info(octagon_history)`).all() as Array<{ name: string }>;
   if (!historyCols.some((c) => c.name === 'outcome_probabilities_json')) {
     db.exec(`ALTER TABLE octagon_history ADD COLUMN outcome_probabilities_json TEXT`);
+  }
+
+  const paperCols = db.query(`PRAGMA table_info(paper_positions)`).all() as Array<{ name: string }>;
+  if (!paperCols.some((c) => c.name === 'estimated_fee')) {
+    db.exec(`ALTER TABLE paper_positions ADD COLUMN estimated_fee REAL NOT NULL DEFAULT 0`);
   }
 }
