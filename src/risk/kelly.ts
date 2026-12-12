@@ -101,10 +101,14 @@ function parsePriceField(dollarStr: string | undefined, legacyDollarStr: string 
 /**
  * Price for a post-only buy on one side of the book: one cent above the best
  * bid when that still sits below the ask, otherwise join the bid. Returns null
- * when there is no bid to join. Inputs and output are dollars (0-1).
+ * when there is no bid to join, or when either quote is not on a whole cent
+ * (subpenny markets), where cent rounding could land on or through the ask.
+ * Inputs and output are dollars (0-1).
  */
 export function makerEntryPrice(bid: number, ask: number): number | null {
   if (!Number.isFinite(bid)) return null;
+  const onWholeCent = (v: number) => Math.abs(v * 100 - Math.round(v * 100)) < 1e-6;
+  if (!onWholeCent(bid) || (Number.isFinite(ask) && !onWholeCent(ask))) return null;
   const bidCents = Math.round(bid * 100);
   if (bidCents < 1 || bidCents > 98) return null;
   let cents = bidCents + 1;
@@ -147,7 +151,7 @@ export async function kellySize(params: KellySizeParams): Promise<KellyResult> {
   const maxPositionPct = params.maxPositionPct ?? (getBotSetting('risk.max_position_pct') as number);
   const minEdgeThreshold = params.minEdgeThreshold ?? (getBotSetting('risk.min_edge_threshold') as number);
   const execution: ExecutionMode = params.execution
-    ?? ((getBotSetting('execution.mode') as string) === 'taker' ? 'taker' : 'maker');
+    ?? ((getBotSetting('execution.mode') as string) === 'maker' ? 'maker' : 'taker');
   const feeRate = params.feeRate
     ?? (getBotSetting(execution === 'maker' ? 'risk.maker_fee_rate' : 'risk.fee_rate') as number);
 
@@ -230,8 +234,10 @@ export async function kellySize(params: KellySizeParams): Promise<KellyResult> {
 
   // A maker order needs a bid to sit at; posting at the last trade price
   // could cross the book and be rejected as post-only.
-  if (market && execution === 'maker' && executableProb == null) {
-    return makeResult({ skippedReason: `No ${side.toUpperCase()} bid to place a maker order at` });
+  if (execution === 'maker' && executableProb == null) {
+    return makeResult({ skippedReason: market
+      ? `No whole-cent ${side.toUpperCase()} bid to place a maker order at`
+      : 'No order book quote to place a maker order at' });
   }
 
   // Minimum edge threshold, net of fees — don't size if edge is within model error

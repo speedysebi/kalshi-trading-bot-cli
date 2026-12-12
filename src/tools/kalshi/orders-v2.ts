@@ -69,6 +69,29 @@ export async function findOrdersByClientIds(orders: V2OrderBody[]): Promise<Map<
   return found;
 }
 
+/** Resting (unfilled) orders on a ticker, across all pages. Throws if the list is unusable. */
+export async function listRestingOrders(ticker: string): Promise<KalshiApiResponse[]> {
+  const resting: KalshiApiResponse[] = [];
+  let cursor: string | undefined;
+  const seenCursors = new Set<string>();
+  do {
+    const response = await callKalshiApi('GET', '/portfolio/orders', {
+      params: { ticker, status: 'resting', limit: 1000, cursor },
+    });
+    if (!Array.isArray(response.orders)) throw new Error('Resting-order lookup returned no orders array');
+    for (const entry of response.orders) {
+      if (typeof entry !== 'object' || entry === null) continue;
+      const order = entry as KalshiApiResponse;
+      if (order.status === 'resting') resting.push(order);
+    }
+    if (typeof response.cursor !== 'string' || response.cursor.length === 0) break;
+    if (seenCursors.has(response.cursor)) throw new Error('Resting-order lookup repeated a cursor');
+    seenCursors.add(response.cursor);
+    cursor = response.cursor;
+  } while (true);
+  return resting;
+}
+
 function withClientId(body: V2OrderBody): V2OrderBody {
   return { ...body, client_order_id: body.client_order_id || randomUUID() };
 }

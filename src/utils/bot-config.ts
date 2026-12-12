@@ -40,7 +40,7 @@ export interface BotConfig {
 const DEFAULTS: BotConfig = {
   scan: { interval: 60, theme: 'top50' },
   risk: { kelly_multiplier: 0.5, min_edge_threshold: 0.05, max_position_pct: 0.10, max_spread_cents: 5, min_volume_24h: 500, liquidity_haircut: 0.50, liquidity_spread_threshold: 3, liquidity_volume_threshold: 1000, max_drawdown: 0.20, max_positions: 10, max_per_category: 3, daily_loss_limit: 200, bear_check_min_edge_pp: 15, fee_rate: 0.07, maker_fee_rate: 0.0175 },
-  execution: { mode: 'maker' },
+  execution: { mode: 'taker' },
   octagon: { daily_credit_ceiling: 100, price_move_threshold: 0.05 },
   alerts: { min_edge: 0.05, channels: ['terminal'] },
   watch: { min_interval_minutes: 15, ticker_interval_seconds: 5 },

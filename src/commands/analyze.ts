@@ -1,5 +1,5 @@
 import { getDb } from '../db/index.js';
-import { buildV2Order, placeOrderV2 } from '../tools/kalshi/orders-v2.js';
+import { buildV2Order, listRestingOrders, placeOrderV2 } from '../tools/kalshi/orders-v2.js';
 import { formatBoxHeader } from './formatters.js';
 import { insertEdge } from '../db/edge.js';
 import { getLatestReport } from '../db/octagon-cache.js';
@@ -390,6 +390,8 @@ export async function handleAnalyze(
   } else {
     if (kelly.execution === 'maker' && kelly.entryPriceCents > 0) {
       signal = `BUY ${side} @ $${(kelly.entryPriceCents / 100).toFixed(2)} (post-only limit)`;
+    } else if (kelly.execution === 'maker') {
+      signal = `BUY ${side} (no maker price: ${kelly.skippedReason ?? 'no bid'})`;
     } else {
       signal = Number.isFinite(entryPrice) ? `BUY ${side} @ $${entryPrice.toFixed(2)}` : `BUY ${side}`;
     }
@@ -811,6 +813,21 @@ export async function promptAnalyzeActions(data: AnalyzeData): Promise<void> {
           break;
         }
 
+        // Resting orders don't show up in /portfolio/positions or in Kelly's
+        // open exposure, so a second analyze run could stack another full-size
+        // order on the same ticker. Refuse while any order is resting there,
+        // and refuse if we can't tell.
+        try {
+          const resting = await listRestingOrders(data.ticker);
+          if (resting.length > 0) {
+            console.log(`  ${resting.length} order(s) already resting on ${data.ticker}. Cancel or wait for fills before adding more.`);
+            break;
+          }
+        } catch (err) {
+          console.error(`  Could not check resting orders, so no order was placed: ${err instanceof Error ? err.message : String(err)}`);
+          break;
+        }
+
         try {
           // V2 order path (V1 writes 410; mandate enforced in placeOrderV2).
           const orderRes = await placeOrderV2(
@@ -829,23 +846,33 @@ export async function promptAnalyzeActions(data: AnalyzeData): Promise<void> {
           const positionId = crypto.randomUUID();
           const now = Math.floor(Date.now() / 1000);
 
-          openPosition(db, {
-            position_id: positionId,
-            ticker: data.ticker,
-            event_ticker: data.eventTicker,
-            direction: side,
-            size: data.kelly.contracts,
-            entry_price: price,
-            entry_edge: data.edge,
-            entry_kelly: data.kelly.adjustedFraction,
-            current_pnl: 0,
-            status: 'open',
-            opened_at: now,
-          });
+          // A post-only order usually rests unfilled. Book only what filled so
+          // the local positions table (and the gate's position counts) don't
+          // show phantom holdings. Taker orders keep the existing behaviour.
+          const orderRecord = order as unknown as Record<string, unknown>;
+          const filledRaw = Number(orderRecord.fill_count ?? orderRecord.fill_count_fp ?? 0);
+          const filled = Number.isFinite(filledRaw) && filledRaw > 0 ? filledRaw : 0;
+          const bookedSize = postOnly ? Math.min(filled, data.kelly.contracts) : data.kelly.contracts;
+
+          if (bookedSize > 0) {
+            openPosition(db, {
+              position_id: positionId,
+              ticker: data.ticker,
+              event_ticker: data.eventTicker,
+              direction: side,
+              size: bookedSize,
+              entry_price: price,
+              entry_edge: data.edge,
+              entry_kelly: data.kelly.adjustedFraction,
+              current_pnl: 0,
+              status: 'open',
+              opened_at: now,
+            });
+          }
 
           logTrade(db, {
             trade_id: crypto.randomUUID(),
-            position_id: positionId,
+            position_id: bookedSize > 0 ? positionId : '',
             order_id: order.order_id,
             ticker: data.ticker,
             action: 'buy',
@@ -857,17 +884,19 @@ export async function promptAnalyzeActions(data: AnalyzeData): Promise<void> {
             created_at: now,
           });
 
-          auditTrail.log({
-            type: 'TRADE_EXECUTED',
-            ticker: data.ticker,
-            order_id: order.order_id,
-            fill_price: price,
-            size: data.kelly.contracts,
-          });
+          if (bookedSize > 0) {
+            auditTrail.log({
+              type: 'TRADE_EXECUTED',
+              ticker: data.ticker,
+              order_id: order.order_id,
+              fill_price: price,
+              size: bookedSize,
+            });
+          }
 
           console.log(`  Order placed: ${order.order_id} (${order.status})`);
-          if (postOnly && order.status === 'resting') {
-            console.log(`  The order rests until filled. Cancel it with: cancel ${order.order_id}`);
+          if (postOnly && bookedSize < data.kelly.contracts) {
+            console.log(`  ${bookedSize} of ${data.kelly.contracts} filled; the rest rests on the book. Later fills are not added to the local positions table. Cancel with: cancel ${order.order_id}`);
           }
         } catch (err) {
           console.error(`  Trade failed: ${err instanceof Error ? err.message : String(err)}`);

@@ -306,6 +306,35 @@ describe('Kelly Sizing', () => {
     expect(result.entryPriceCents).toBe(71);
   });
 
+  test('maker mode skips subpenny quotes', async () => {
+    setMockBankroll(100000, 0, []);
+
+    const market = makeMarket({ yes_bid_dollars: '0.485', yes_ask_dollars: '0.495' });
+    const result = await kellySize({ edge: 0.15, marketProb: 0.50, market, execution: 'maker' });
+
+    expect(result.contracts).toBe(0);
+    expect(result.skippedReason).toContain('whole-cent');
+  });
+
+  test('maker mode without a market quote skips instead of posting at the last price', async () => {
+    setMockBankroll(100000, 0, []);
+
+    const result = await kellySize({ edge: 0.15, marketProb: 0.50, execution: 'maker' });
+
+    expect(result.contracts).toBe(0);
+    expect(result.skippedReason).toContain('No order book quote');
+  });
+
+  test('defaults to taker execution', async () => {
+    setMockBankroll(100000, 0, []);
+
+    const market = makeMarket({ yes_bid: 48, yes_ask: 55, yes_bid_dollars: '0.48', yes_ask_dollars: '0.55' });
+    const result = await kellySize({ edge: 0.15, marketProb: 0.50, market });
+
+    expect(result.execution).toBe('taker');
+    expect(result.entryPriceCents).toBe(55);
+  });
+
   test('maker mode skips when there is no bid to join', async () => {
     setMockBankroll(100000, 0, []);
 
@@ -313,7 +342,7 @@ describe('Kelly Sizing', () => {
     const result = await kellySize({ edge: 0.15, marketProb: 0.50, market, execution: 'maker' });
 
     expect(result.contracts).toBe(0);
-    expect(result.skippedReason).toContain('No YES bid');
+    expect(result.skippedReason).toContain('whole-cent YES bid');
   });
 
   test('small negative edge below threshold produces 0 contracts', async () => {
