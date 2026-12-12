@@ -500,9 +500,41 @@ describe('Risk Gate price band', () => {
     expect(band('yes', 3, 0).check.passed).toBe(true);
   });
 
-  test('an out-of-range floor fails the configuration check', () => {
-    const { result } = band('yes', 50, 100);
-    expect(result.checks.find((c) => c.name === 'configuration')?.passed).toBe(false);
+  test('an out-of-range or non-finite floor fails the configuration check', () => {
+    for (const floor of [100, -1, Number.NaN]) {
+      const { result } = band('yes', 50, floor);
+      expect(result.checks.find((c) => c.name === 'configuration')?.passed).toBe(false);
+      expect(result.passed).toBe(false);
+    }
+  });
+
+  test('a floor of 99 is valid configuration', () => {
+    const { result, check } = band('yes', 99, 99);
+    expect(result.checks.find((c) => c.name === 'configuration')?.passed).toBe(true);
+    expect(check.passed).toBe(true);
+  });
+
+  test('a sized trade with an unknown entry price fails closed', () => {
+    for (const entry of [0, Number.NaN]) {
+      const { check } = band('yes', entry);
+      expect(check.passed).toBe(false);
+      expect(check.reason).toContain('unavailable');
+    }
+  });
+
+  test('reports n/a when no trade was sized, leaving the failure to the kelly check', () => {
+    const result = riskGate({
+      ticker: 'MKT-YES',
+      eventTicker: 'EV-1',
+      kelly: { ...kellyAt('yes', 0), contracts: 0, dollarAmountCents: 0 },
+      market: makeMarket(),
+      db,
+    });
+    const check = result.checks.find((c) => c.name === 'price_band')!;
+    expect(check.passed).toBe(true);
+    expect(check.reason).toContain('n/a');
+    expect(result.checks.find((c) => c.name === 'kelly')?.passed).toBe(false);
+    expect(result.passed).toBe(false);
   });
 });
 

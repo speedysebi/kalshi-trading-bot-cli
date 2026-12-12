@@ -113,12 +113,17 @@ export function riskGate(params: RiskGateParams): RiskGateResult {
   // low-priced contracts win less often than their price implies, and the fee
   // is the largest share of the stake there. Applies to whichever side
   // (YES or NO) we'd buy.
+  // With no sized trade there is nothing to price; the kelly check above
+  // already fails the gate, so don't add a second, misleading failure.
+  const noTrade = !(kelly.contracts > 0);
   const entryKnown = Number.isFinite(kelly.entryPriceCents) && kelly.entryPriceCents > 0;
-  const priceBandPassed = entryKnown && kelly.entryPriceCents >= minEntryPriceCents;
+  const priceBandPassed = noTrade || (entryKnown && kelly.entryPriceCents >= minEntryPriceCents);
   checks.push({
     name: 'price_band',
     passed: priceBandPassed,
-    reason: !entryKnown
+    reason: noTrade
+      ? 'n/a (no sized trade)'
+      : !entryKnown
       ? 'Entry price is unavailable'
       : priceBandPassed
         ? `Entry ${kelly.entryPriceCents}¢ >= min ${minEntryPriceCents}¢`
