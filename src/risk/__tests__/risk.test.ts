@@ -121,6 +121,7 @@ describe('Kelly Sizing', () => {
       edge: 0.10,
       marketProb: 0.50,
       multiplier: 0.5,
+      execution: 'taker',
     });
 
     // available = 100000 - 30000 = 70000
@@ -178,6 +179,7 @@ describe('Kelly Sizing', () => {
       marketProb: 0.50,
       market,
       multiplier: 0.5,
+      execution: 'taker',
     });
 
     expect(result.liquidityAdjusted).toBe(true);
@@ -210,7 +212,7 @@ describe('Kelly Sizing', () => {
   test('negative edge sizes NO contracts', async () => {
     setMockBankroll(100000, 0, []);
 
-    const result = await kellySize({ edge: -0.10, marketProb: 0.50 });
+    const result = await kellySize({ edge: -0.10, marketProb: 0.50, execution: 'taker' });
 
     expect(result.side).toBe('no');
     // NO price 0.50, fee 0.0175 → f* = 0.0825 / (1 - 0.5175)
@@ -232,7 +234,7 @@ describe('Kelly Sizing', () => {
     setMockBankroll(100000, 0, []);
 
     // Gross 6pp clears the 5pp threshold; net of the 1.75¢ fee at 50¢ it's 4.25pp.
-    const withFee = await kellySize({ edge: 0.06, marketProb: 0.50, minEdgeThreshold: 0.05 });
+    const withFee = await kellySize({ edge: 0.06, marketProb: 0.50, minEdgeThreshold: 0.05, execution: 'taker' });
     expect(withFee.contracts).toBe(0);
     expect(withFee.netEdge).toBeCloseTo(0.0425, 5);
     expect(withFee.skippedReason).toContain('fee');
@@ -246,7 +248,7 @@ describe('Kelly Sizing', () => {
 
     // Model says 0.60 (0.50 + 0.10) but YES costs 0.70: buying YES is a losing trade.
     const market = makeMarket({ yes_bid: 68, yes_ask: 70, yes_bid_dollars: '0.68', yes_ask_dollars: '0.70' });
-    const result = await kellySize({ edge: 0.10, marketProb: 0.50, market });
+    const result = await kellySize({ edge: 0.10, marketProb: 0.50, market, execution: 'taker' });
 
     expect(result.side).toBe('yes');
     expect(result.contracts).toBe(0);
@@ -260,12 +262,58 @@ describe('Kelly Sizing', () => {
     // Model YES 0.40 → NO worth 0.60, but NO costs 0.70. The old code sized this
     // because it used |edge| / pricingProb, which is always positive.
     const market = makeMarket({ no_bid: 68, no_ask: 70, no_bid_dollars: '0.68', no_ask_dollars: '0.70' });
-    const result = await kellySize({ edge: -0.10, marketProb: 0.50, market });
+    const result = await kellySize({ edge: -0.10, marketProb: 0.50, market, execution: 'taker' });
 
     expect(result.side).toBe('no');
     expect(result.contracts).toBe(0);
     expect(result.netEdge!).toBeLessThan(0);
     expect(result.skippedReason).toContain('threshold');
+  });
+
+  test('maker mode prices one cent above the bid and uses the maker fee rate', async () => {
+    setMockBankroll(100000, 0, []);
+
+    // YES 48/55: maker buys at 49¢ instead of paying 55¢.
+    const market = makeMarket({ yes_bid: 48, yes_ask: 55, yes_bid_dollars: '0.48', yes_ask_dollars: '0.55' });
+    const result = await kellySize({ edge: 0.15, marketProb: 0.50, market, execution: 'maker' });
+
+    expect(result.execution).toBe('maker');
+    expect(result.entryPriceCents).toBe(49);
+    // maker fee = 0.0175 * 0.49 * 0.51
+    expect(result.feePerContractCents).toBeCloseTo(0.0175 * 0.49 * 0.51 * 100, 6);
+    // model 0.65 - 0.49 - fee
+    expect(result.netEdge).toBeCloseTo(0.65 - 0.49 - 0.0175 * 0.49 * 0.51, 6);
+  });
+
+  test('maker mode joins the bid when the spread is one cent', async () => {
+    setMockBankroll(100000, 0, []);
+
+    const market = makeMarket({ yes_bid: 40, yes_ask: 41, yes_bid_dollars: '0.40', yes_ask_dollars: '0.41' });
+    const result = await kellySize({ edge: 0.20, marketProb: 0.40, market, execution: 'maker' });
+
+    expect(result.entryPriceCents).toBe(40);
+  });
+
+  test('maker mode prices NO off the NO bid', async () => {
+    setMockBankroll(100000, 0, []);
+
+    const market = makeMarket({
+      no_bid: 70, no_ask: 74, no_bid_dollars: '0.70', no_ask_dollars: '0.74',
+    });
+    const result = await kellySize({ edge: -0.15, marketProb: 0.30, market, execution: 'maker' });
+
+    expect(result.side).toBe('no');
+    expect(result.entryPriceCents).toBe(71);
+  });
+
+  test('maker mode skips when there is no bid to join', async () => {
+    setMockBankroll(100000, 0, []);
+
+    const market = makeMarket({ yes_bid: 0, yes_ask: 55, yes_bid_dollars: '0.00', yes_ask_dollars: '0.55' });
+    const result = await kellySize({ edge: 0.15, marketProb: 0.50, market, execution: 'maker' });
+
+    expect(result.contracts).toBe(0);
+    expect(result.skippedReason).toContain('No YES bid');
   });
 
   test('small negative edge below threshold produces 0 contracts', async () => {

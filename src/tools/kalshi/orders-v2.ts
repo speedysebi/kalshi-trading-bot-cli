@@ -109,6 +109,8 @@ export interface V1OrderIntent {
   timeInForce?: V2TimeInForce;
   clientOrderId?: string;
   expirationTs?: number;
+  /** Reject instead of filling against resting orders (maker-only). Requires priceCents. */
+  postOnly?: boolean;
 }
 
 /**
@@ -119,6 +121,7 @@ export interface V1OrderIntent {
 export function buildV2Order(intent: V1OrderIntent): V2OrderBody {
   const v2side = toV2Side(intent.action, intent.side);
   const isMarket = intent.priceCents === undefined;
+  if (intent.postOnly && isMarket) throw new Error('A post-only order needs a limit price');
   const price = isMarket
     ? (v2side === 'bid' ? '0.9900' : '0.0100')
     : toV2Price(intent.priceCents!, intent.side);
@@ -132,6 +135,7 @@ export function buildV2Order(intent: V1OrderIntent): V2OrderBody {
   };
   if (intent.clientOrderId) body.client_order_id = intent.clientOrderId;
   if (intent.expirationTs !== undefined) body.expiration_time = intent.expirationTs;
+  if (intent.postOnly) body.post_only = true;
   return body;
 }
 

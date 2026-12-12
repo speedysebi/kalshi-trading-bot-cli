@@ -388,7 +388,11 @@ export async function handleAnalyze(
       signal = `HOLD (long ${holdDir} ×${existingPosition.size})`;
     }
   } else {
-    signal = Number.isFinite(entryPrice) ? `BUY ${side} @ $${entryPrice.toFixed(2)}` : `BUY ${side}`;
+    if (kelly.execution === 'maker' && kelly.entryPriceCents > 0) {
+      signal = `BUY ${side} @ $${(kelly.entryPriceCents / 100).toFixed(2)} (post-only limit)`;
+    } else {
+      signal = Number.isFinite(entryPrice) ? `BUY ${side} @ $${entryPrice.toFixed(2)}` : `BUY ${side}`;
+    }
   }
   const edgePp = `${snapshot.edge >= 0 ? '+' : ''}${(snapshot.edge * 100).toFixed(0)}pp`;
 
@@ -799,7 +803,8 @@ export async function promptAnalyzeActions(data: AnalyzeData): Promise<void> {
 
         const side = (data.edge ?? 0) > 0 ? 'yes' : 'no';
         const price = data.kelly.entryPriceCents;
-        console.log(`  Signal: BUY ${data.kelly.contracts} ${side.toUpperCase()} @ ${price}¢`);
+        const postOnly = data.kelly.execution === 'maker';
+        console.log(`  Signal: BUY ${data.kelly.contracts} ${side.toUpperCase()} @ ${price}¢${postOnly ? ' (post-only limit: rests on the book until someone sells to you)' : ''}`);
         const confirm = await ask('  Execute? [y/n] ');
         if (confirm.toLowerCase() !== 'y' && confirm.toLowerCase() !== 'yes') {
           console.log('  Trade cancelled.');
@@ -815,6 +820,7 @@ export async function promptAnalyzeActions(data: AnalyzeData): Promise<void> {
               side,
               count: data.kelly.contracts,
               priceCents: price,
+              postOnly,
             })
           );
           const order = (orderRes.order ?? orderRes) as KalshiOrder;
@@ -860,6 +866,9 @@ export async function promptAnalyzeActions(data: AnalyzeData): Promise<void> {
           });
 
           console.log(`  Order placed: ${order.order_id} (${order.status})`);
+          if (postOnly && order.status === 'resting') {
+            console.log(`  The order rests until filled. Cancel it with: cancel ${order.order_id}`);
+          }
         } catch (err) {
           console.error(`  Trade failed: ${err instanceof Error ? err.message : String(err)}`);
         }
