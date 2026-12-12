@@ -14,17 +14,25 @@ export interface KellySizeParams {
   multiplier?: number; // Kelly fraction, default 0.5 (half-Kelly)
   maxPositionPct?: number; // max % of bankroll per position, default 0.10
   minEdgeThreshold?: number; // min edge net of fees to size, default 0.05 (5%)
-  feeRate?: number; // Kalshi fee coefficient, default risk.fee_rate (0.07 taker)
+  feeRate?: number; // Kalshi fee coefficient; default risk.fee_rate (taker) or risk.maker_fee_rate (maker)
+  execution?: ExecutionMode; // default execution.mode
   market?: KalshiMarket; // for liquidity adjustment (spread, volume)
 }
 
+/**
+ * maker: post a post-only limit order at the bid (one cent better when the
+ * spread allows) and wait to be filled. taker: buy at the ask.
+ */
+export type ExecutionMode = 'maker' | 'taker';
+
 export interface KellyResult {
   side: 'yes' | 'no'; // which side to buy
+  execution?: ExecutionMode; // how entryPriceCents was chosen
   fraction: number; // raw Kelly fraction (before multiplier)
   adjustedFraction: number; // after multiplier + liquidity adj
   contracts: number; // rounded to supported increment
   dollarAmountCents: number; // contracts * entry price in cents
-  entryPriceCents: number; // actual entry price used (ask, not midpoint)
+  entryPriceCents: number; // entry price used: ask (taker) or maker limit price
   availableBankroll: number; // cash - open exposure (cents)
   openExposure: number; // sum of market_exposure from positions (cents)
   cashBalance: number; // cents
@@ -90,6 +98,27 @@ function parsePriceField(dollarStr: string | undefined, legacyDollarStr: string 
   return NaN;
 }
 
+/**
+ * Price for a post-only buy on one side of the book: one cent above the best
+ * bid when that still sits below the ask, otherwise join the bid. Returns null
+ * when there is no bid to join, or when either quote is not on a whole cent
+ * (subpenny markets), where cent rounding could land on or through the ask.
+ * Inputs and output are dollars (0-1).
+ */
+export function makerEntryPrice(bid: number, ask: number): number | null {
+  if (!Number.isFinite(bid)) return null;
+  const onWholeCent = (v: number) => Math.abs(v * 100 - Math.round(v * 100)) < 1e-6;
+  if (!onWholeCent(bid) || (Number.isFinite(ask) && !onWholeCent(ask))) return null;
+  const bidCents = Math.round(bid * 100);
+  if (bidCents < 1 || bidCents > 98) return null;
+  let cents = bidCents + 1;
+  if (Number.isFinite(ask)) {
+    const askCents = Math.round(ask * 100);
+    if (askCents > 0 && cents >= askCents) cents = bidCents;
+  }
+  return cents / 100;
+}
+
 /** Get 24h volume from a market, handling both volume_24h_fp (string) and legacy volume_24h (number). */
 export function getVolume24h(market: KalshiMarket): number {
   if (market.volume_24h_fp != null) {
@@ -121,7 +150,10 @@ export async function kellySize(params: KellySizeParams): Promise<KellyResult> {
   const multiplier = params.multiplier ?? (getBotSetting('risk.kelly_multiplier') as number);
   const maxPositionPct = params.maxPositionPct ?? (getBotSetting('risk.max_position_pct') as number);
   const minEdgeThreshold = params.minEdgeThreshold ?? (getBotSetting('risk.min_edge_threshold') as number);
-  const feeRate = params.feeRate ?? (getBotSetting('risk.fee_rate') as number);
+  const execution: ExecutionMode = params.execution
+    ?? ((getBotSetting('execution.mode') as string) === 'maker' ? 'maker' : 'taker');
+  const feeRate = params.feeRate
+    ?? (getBotSetting(execution === 'maker' ? 'risk.maker_fee_rate' : 'risk.fee_rate') as number);
 
   const bankroll = await fetchLiveBankroll();
   const { cashBalance, portfolioValue, openExposure, availableBankroll } =
@@ -129,10 +161,26 @@ export async function kellySize(params: KellySizeParams): Promise<KellyResult> {
 
   const side: 'yes' | 'no' = edge >= 0 ? 'yes' : 'no';
 
-  // Compute executable probability from the ask price we'd actually trade at.
-  // YES buy → yes_ask; NO buy → no_ask expressed as YES-equivalent (1 - no_ask)
+  // Compute executable probability from the price we'd actually trade at,
+  // expressed as a YES-equivalent (NO price p → 1 - p).
+  // taker: YES buy → yes_ask; NO buy → no_ask
+  // maker: post-only limit at or just above the bid on the side we buy
   let executableProb: number | null = null;
-  if (market) {
+  if (market && execution === 'maker') {
+    if (side === 'yes') {
+      const price = makerEntryPrice(
+        parsePriceField(market.yes_bid_dollars, market.dollar_yes_bid, market.yes_bid),
+        parsePriceField(market.yes_ask_dollars, market.dollar_yes_ask, market.yes_ask),
+      );
+      if (price != null) executableProb = price;
+    } else {
+      const price = makerEntryPrice(
+        parsePriceField(market.no_bid_dollars, market.dollar_no_bid, market.no_bid),
+        parsePriceField(market.no_ask_dollars, market.dollar_no_ask, market.no_ask),
+      );
+      if (price != null) executableProb = 1 - price;
+    }
+  } else if (market) {
     if (side === 'yes') {
       const ask = parsePriceField(market.yes_ask_dollars, market.dollar_yes_ask, market.yes_ask);
       if (Number.isFinite(ask) && ask > 0) executableProb = ask;
@@ -168,6 +216,7 @@ export async function kellySize(params: KellySizeParams): Promise<KellyResult> {
 
   const makeResult = (overrides: Partial<KellyResult> = {}): KellyResult => ({
     side,
+    execution,
     fraction: 0,
     adjustedFraction: 0,
     contracts: 0,
@@ -182,6 +231,14 @@ export async function kellySize(params: KellySizeParams): Promise<KellyResult> {
     feePerContractCents,
     ...overrides,
   });
+
+  // A maker order needs a bid to sit at; posting at the last trade price
+  // could cross the book and be rejected as post-only.
+  if (execution === 'maker' && executableProb == null) {
+    return makeResult({ skippedReason: market
+      ? `No whole-cent ${side.toUpperCase()} bid to place a maker order at`
+      : 'No order book quote to place a maker order at' });
+  }
 
   // Minimum edge threshold, net of fees — don't size if edge is within model error
   if (!(netEdge > 0) || netEdge < minEdgeThreshold) {

@@ -19,6 +19,25 @@ describe('toV2Count', () => {
   test('integer count is fixed-point', () => expect(toV2Count(10)).toBe('10.00'));
 });
 
+describe('buildV2Order post-only', () => {
+  test('sets post_only on a limit order', () => {
+    const body = buildV2Order({ ticker: 'KX-TEST', action: 'buy', side: 'no', count: 2, priceCents: 71, postOnly: true });
+    expect(body.post_only).toBe(true);
+    expect(body.side).toBe('ask');
+    expect(body.price).toBe('0.2900');
+    expect(body.time_in_force).toBe('good_till_canceled');
+  });
+
+  test('omits post_only by default', () => {
+    const body = buildV2Order({ ticker: 'KX-TEST', action: 'buy', side: 'yes', count: 1, priceCents: 40 });
+    expect(body.post_only).toBeUndefined();
+  });
+
+  test('refuses a post-only market order', () => {
+    expect(() => buildV2Order({ ticker: 'KX-TEST', action: 'buy', side: 'yes', count: 1, postOnly: true })).toThrow('limit price');
+  });
+});
+
 describe('buildV2Order', () => {
   test('limit buy yes', () => {
     const body = buildV2Order({ ticker: 'KX-TEST', action: 'buy', side: 'yes', count: 3, priceCents: 42 });
