@@ -594,6 +594,7 @@ kalshi config risk.kelly_multiplier 0.3    # Set a value
 | `risk.max_drawdown` | `0.20` | Max drawdown before circuit breaker |
 | `risk.max_positions` | `10` | Max concurrent open positions |
 | `risk.max_per_category` | `3` | Max positions per event category |
+| `risk.min_entry_price_cents` | `15` | Risk gate blocks buying either side below this price (longshots); `0` disables |
 | `risk.daily_loss_limit` | `200` | Daily loss limit in dollars |
 | `octagon.daily_credit_ceiling` | `100` | Max Octagon credits per day |
 | `alerts.min_edge` | `0.05` | Minimum edge to trigger an alert |
