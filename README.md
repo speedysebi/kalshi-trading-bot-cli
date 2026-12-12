@@ -589,6 +589,8 @@ kalshi config risk.kelly_multiplier 0.3    # Set a value
 | `scan.interval` | `60` | Scan interval in minutes |
 | `scan.theme` | `top50` | Default market theme |
 | `risk.kelly_multiplier` | `0.5` | Kelly fraction (0.5 = half-Kelly) |
+| `risk.min_edge_threshold` | `0.05` | Minimum edge to size a trade, after the entry price and estimated fee |
+| `risk.fee_rate` | `0.07` | Kalshi fee coefficient used to estimate fees (`rate × P × (1−P)` per contract); check [kalshi.com/fee-schedule](https://kalshi.com/fee-schedule) for your series |
 | `risk.max_drawdown` | `0.20` | Max drawdown before circuit breaker |
 | `risk.max_positions` | `10` | Max concurrent open positions |
 | `risk.max_per_category` | `3` | Max positions per event category |

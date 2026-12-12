@@ -129,18 +129,20 @@ describe('Kelly Sizing', () => {
     expect(result.openExposure).toBe(30000);
     expect(result.side).toBe('yes');
 
-    // f* = 0.10 / (1 - 0.50) = 0.20
-    expect(result.fraction).toBeCloseTo(0.20, 5);
+    // fee = 0.07 * 0.50 * 0.50 = 0.0175 → net edge 0.0825, all-in cost 0.5175
+    // f* = 0.0825 / (1 - 0.5175) ≈ 0.170984
+    expect(result.feePerContractCents).toBeCloseTo(1.75, 5);
+    expect(result.netEdge).toBeCloseTo(0.0825, 5);
+    expect(result.fraction).toBeCloseTo(0.0825 / 0.4825, 5);
 
-    // half-Kelly: 0.20 * 0.5 = 0.10
-    expect(result.adjustedFraction).toBeCloseTo(0.10, 5);
+    // half-Kelly: ≈ 0.085492
+    expect(result.adjustedFraction).toBeCloseTo(0.0825 / 0.4825 / 2, 5);
 
-    // dollarAmountCents = floor(0.10 * 70000) = 7000 cents ($70)
-    // But capped at maxPositionPct (10%) * 70000 = 7000 → same
+    // budget = floor(0.085492 * 70000) = 5984, under the 7000 cap
     // entryPriceCents = marketProb * 100 = 50 (no market obj, uses midpoint fallback)
-    // contracts = floor(7000 / 50) = 140
-    expect(result.contracts).toBe(140);
-    expect(result.dollarAmountCents).toBe(7000);
+    // contracts = floor(5984 / (50 + 1.75)) = 115 → 115 * 50 = 5750 in contract cost
+    expect(result.contracts).toBe(115);
+    expect(result.dollarAmountCents).toBe(5750);
     expect(result.liquidityAdjusted).toBe(false);
   });
 
@@ -179,9 +181,11 @@ describe('Kelly Sizing', () => {
     });
 
     expect(result.liquidityAdjusted).toBe(true);
-    // With executable quote: edge vs ask (0.55) = (0.50+0.15)-0.55 = 0.10, fraction = 0.10/0.45 ≈ 0.2222
-    // adjustedFraction = 0.2222 * 0.5 (half-Kelly) * 0.5 (liquidity) ≈ 0.0556
-    expect(result.adjustedFraction).toBeCloseTo(0.0556, 3);
+    // With executable quote: edge vs ask (0.55) = (0.50+0.15)-0.55 = 0.10
+    // fee = 0.07 * 0.55 * 0.45 = 0.017325 → net 0.082675, all-in cost 0.567325
+    // fraction = 0.082675 / 0.432675 ≈ 0.19108
+    // adjustedFraction = 0.19108 * 0.5 (half-Kelly) * 0.5 (liquidity) ≈ 0.0478
+    expect(result.adjustedFraction).toBeCloseTo(0.082675 / 0.432675 / 4, 4);
   });
 
   test('edge below threshold produces 0 contracts with reason', async () => {
@@ -209,9 +213,59 @@ describe('Kelly Sizing', () => {
     const result = await kellySize({ edge: -0.10, marketProb: 0.50 });
 
     expect(result.side).toBe('no');
-    // f* = |edge| / marketProb = 0.10 / 0.50 = 0.20
-    expect(result.fraction).toBeCloseTo(0.20, 5);
+    // NO price 0.50, fee 0.0175 → f* = 0.0825 / (1 - 0.5175)
+    expect(result.fraction).toBeCloseTo(0.0825 / 0.4825, 5);
     expect(result.contracts).toBeGreaterThan(0);
+  });
+
+  test('feeRate 0 reproduces the fee-free Kelly fraction', async () => {
+    setMockBankroll(100000, 0, []);
+
+    const result = await kellySize({ edge: 0.10, marketProb: 0.50, feeRate: 0 });
+
+    // f* = 0.10 / (1 - 0.50) = 0.20
+    expect(result.fraction).toBeCloseTo(0.20, 5);
+    expect(result.feePerContractCents).toBe(0);
+  });
+
+  test('fee pushes a gross edge above threshold below it', async () => {
+    setMockBankroll(100000, 0, []);
+
+    // Gross 6pp clears the 5pp threshold; net of the 1.75¢ fee at 50¢ it's 4.25pp.
+    const withFee = await kellySize({ edge: 0.06, marketProb: 0.50, minEdgeThreshold: 0.05 });
+    expect(withFee.contracts).toBe(0);
+    expect(withFee.netEdge).toBeCloseTo(0.0425, 5);
+    expect(withFee.skippedReason).toContain('fee');
+
+    const noFee = await kellySize({ edge: 0.06, marketProb: 0.50, minEdgeThreshold: 0.05, feeRate: 0 });
+    expect(noFee.contracts).toBeGreaterThan(0);
+  });
+
+  test('YES signal whose ask is above the model probability is skipped at the threshold', async () => {
+    setMockBankroll(100000, 0, []);
+
+    // Model says 0.60 (0.50 + 0.10) but YES costs 0.70: buying YES is a losing trade.
+    const market = makeMarket({ yes_bid: 68, yes_ask: 70, yes_bid_dollars: '0.68', yes_ask_dollars: '0.70' });
+    const result = await kellySize({ edge: 0.10, marketProb: 0.50, market });
+
+    expect(result.side).toBe('yes');
+    expect(result.contracts).toBe(0);
+    expect(result.netEdge!).toBeLessThan(0);
+    expect(result.skippedReason).toContain('threshold');
+  });
+
+  test('NO signal whose NO ask is above the model NO probability is skipped', async () => {
+    setMockBankroll(100000, 0, []);
+
+    // Model YES 0.40 → NO worth 0.60, but NO costs 0.70. The old code sized this
+    // because it used |edge| / pricingProb, which is always positive.
+    const market = makeMarket({ no_bid: 68, no_ask: 70, no_bid_dollars: '0.68', no_ask_dollars: '0.70' });
+    const result = await kellySize({ edge: -0.10, marketProb: 0.50, market });
+
+    expect(result.side).toBe('no');
+    expect(result.contracts).toBe(0);
+    expect(result.netEdge!).toBeLessThan(0);
+    expect(result.skippedReason).toContain('threshold');
   });
 
   test('small negative edge below threshold produces 0 contracts', async () => {
