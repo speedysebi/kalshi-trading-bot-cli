@@ -6,13 +6,15 @@ import type {
 } from "../tools/kalshi/types.js";
 import { getBotSetting } from "../utils/bot-config.js";
 import { netPosition } from "../tools/kalshi/positions.js";
+import { estimateFeePerContract } from "./fees.js";
 
 export interface KellySizeParams {
   edge: number; // octagon_prob - market_prob (signed)
   marketProb: number; // current Kalshi market probability
   multiplier?: number; // Kelly fraction, default 0.5 (half-Kelly)
   maxPositionPct?: number; // max % of bankroll per position, default 0.10
-  minEdgeThreshold?: number; // min absolute edge to size, default 0.05 (5%)
+  minEdgeThreshold?: number; // min edge net of fees to size, default 0.05 (5%)
+  feeRate?: number; // Kalshi fee coefficient, default risk.fee_rate (0.07 taker)
   market?: KalshiMarket; // for liquidity adjustment (spread, volume)
 }
 
@@ -28,6 +30,8 @@ export interface KellyResult {
   cashBalance: number; // cents
   portfolioValue: number; // cents
   liquidityAdjusted: boolean;
+  netEdge?: number; // edge on the chosen side after the entry price and estimated fee
+  feePerContractCents?: number; // estimated fee per contract, before per-order round-up
   skippedReason?: string; // if contracts=0, explains why
 }
 
@@ -108,14 +112,16 @@ export function getSpreadCents(market: KalshiMarket): number {
  * Compute Kelly-optimal position size using live Kalshi portfolio data.
  * All amounts in cents (Kalshi's native unit).
  *
- * For YES bets (edge > 0): f* = edge / (1 - marketProb)
- * For NO bets  (edge < 0): f* = |edge| / marketProb
+ * Let c be the all-in cost of one contract on the chosen side: entry price
+ * plus the estimated Kalshi fee. With q the model's probability for that
+ * side, the edge is q - c and the Kelly fraction is (q - c) / (1 - c).
  */
 export async function kellySize(params: KellySizeParams): Promise<KellyResult> {
   const { edge, marketProb, market } = params;
   const multiplier = params.multiplier ?? (getBotSetting('risk.kelly_multiplier') as number);
   const maxPositionPct = params.maxPositionPct ?? (getBotSetting('risk.max_position_pct') as number);
   const minEdgeThreshold = params.minEdgeThreshold ?? (getBotSetting('risk.min_edge_threshold') as number);
+  const feeRate = params.feeRate ?? (getBotSetting('risk.fee_rate') as number);
 
   const bankroll = await fetchLiveBankroll();
   const { cashBalance, portfolioValue, openExposure, availableBankroll } =
@@ -144,7 +150,13 @@ export async function kellySize(params: KellySizeParams): Promise<KellyResult> {
   const executableEdge = executableProb != null
     ? (marketProb + edge) - executableProb
     : edge;
-  const absEdge = Math.abs(executableEdge);
+  // Edge on the side we'd buy (positive = favourable), then net of the fee.
+  // The fee depends only on p(1-p), so it's the same whether p is the YES
+  // price or the NO price.
+  const sideEdge = side === 'yes' ? executableEdge : -executableEdge;
+  const feePerContract = estimateFeePerContract(pricingProb, feeRate);
+  const netEdge = sideEdge - feePerContract;
+  const feePerContractCents = feePerContract * 100;
 
   // Entry price from executable quote — computed early so it's available even when sizing is skipped
   let entryPriceCents: number;
@@ -166,12 +178,14 @@ export async function kellySize(params: KellySizeParams): Promise<KellyResult> {
     cashBalance,
     portfolioValue,
     liquidityAdjusted: false,
+    netEdge,
+    feePerContractCents,
     ...overrides,
   });
 
-  // Minimum edge threshold — don't size if edge is within model error
-  if (absEdge < minEdgeThreshold) {
-    return makeResult({ skippedReason: `Edge ${(absEdge * 100).toFixed(1)}% below ${(minEdgeThreshold * 100).toFixed(0)}% threshold` });
+  // Minimum edge threshold, net of fees — don't size if edge is within model error
+  if (!(netEdge > 0) || netEdge < minEdgeThreshold) {
+    return makeResult({ skippedReason: `Edge ${(netEdge * 100).toFixed(1)}% after ${feePerContractCents.toFixed(2)}¢ fee is below ${(minEdgeThreshold * 100).toFixed(0)}% threshold` });
   }
 
   // Guard against extreme probabilities that would cause division by zero
@@ -179,12 +193,15 @@ export async function kellySize(params: KellySizeParams): Promise<KellyResult> {
     return makeResult({ skippedReason: 'Extreme probability — cannot size' });
   }
 
-  // Kelly formula for binary outcome using executable quote
-  // YES: f* = executableEdge / (1 - pricingProb)  — cost is pricingProb, payoff is (1 - pricingProb)
-  // NO:  f* = |executableEdge| / pricingProb       — cost is (1 - pricingProb), payoff is pricingProb
-  const fraction = side === 'yes'
-    ? executableEdge / (1 - pricingProb)
-    : absEdge / pricingProb;
+  // Kelly formula for a binary contract with all-in cost c = price + fee:
+  // f* = (q - c) / (1 - c) = netEdge / (1 - c)
+  // YES: price is pricingProb; NO: price is (1 - pricingProb).
+  const sidePrice = side === 'yes' ? pricingProb : 1 - pricingProb;
+  const allInCost = sidePrice + feePerContract;
+  if (allInCost >= 1) {
+    return makeResult({ skippedReason: 'Price plus fee leaves no payoff — cannot size' });
+  }
+  const fraction = netEdge / (1 - allInCost);
 
   let adjustedFraction = fraction * multiplier;
   let liquidityAdjusted = false;
@@ -208,14 +225,17 @@ export async function kellySize(params: KellySizeParams): Promise<KellyResult> {
   const maxDollar = Math.floor(maxPositionPct * availableBankroll);
   dollarAmountCents = Math.min(dollarAmountCents, maxDollar);
 
+  // Size against the all-in cost per contract so the fee comes out of the
+  // budget rather than on top of it.
+  const costPerContractCents = entryPriceCents + feePerContractCents;
   let contracts = 0;
   if (entryPriceCents > 0 && dollarAmountCents > 0) {
     if (market && supportsFractional(market) && market.tick_size > 0) {
-      const rawContracts = dollarAmountCents / entryPriceCents;
+      const rawContracts = dollarAmountCents / costPerContractCents;
       contracts =
         Math.floor(rawContracts / market.tick_size) * market.tick_size;
     } else {
-      contracts = Math.floor(dollarAmountCents / entryPriceCents);
+      contracts = Math.floor(dollarAmountCents / costPerContractCents);
     }
   }
 
@@ -227,7 +247,8 @@ export async function kellySize(params: KellySizeParams): Promise<KellyResult> {
         : 'Position too small for bankroll size')
     : undefined;
 
-  // Recalculate dollar amount based on actual contracts
+  // Recalculate dollar amount based on actual contracts (contract cost only;
+  // the estimated fee is reported separately in feePerContractCents)
   dollarAmountCents = contracts * entryPriceCents;
 
   return makeResult({
