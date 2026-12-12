@@ -762,7 +762,7 @@ export async function promptAnalyzeActions(data: AnalyzeData): Promise<void> {
 
             logTrade(db, {
               trade_id: crypto.randomUUID(),
-              position_id: dbMatch?.position_id ?? '',
+              position_id: dbMatch?.position_id ?? null,
               order_id: order.order_id,
               ticker: data.ticker,
               action: 'sell',
@@ -803,16 +803,6 @@ export async function promptAnalyzeActions(data: AnalyzeData): Promise<void> {
           break;
         }
 
-        const side = (data.edge ?? 0) > 0 ? 'yes' : 'no';
-        const price = data.kelly.entryPriceCents;
-        const postOnly = data.kelly.execution === 'maker';
-        console.log(`  Signal: BUY ${data.kelly.contracts} ${side.toUpperCase()} @ ${price}¢${postOnly ? ' (post-only limit: rests on the book until someone sells to you)' : ''}`);
-        const confirm = await ask('  Execute? [y/n] ');
-        if (confirm.toLowerCase() !== 'y' && confirm.toLowerCase() !== 'yes') {
-          console.log('  Trade cancelled.');
-          break;
-        }
-
         // Resting orders don't show up in /portfolio/positions or in Kelly's
         // open exposure, so a second analyze run could stack another full-size
         // order on the same ticker. Refuse while any order is resting there,
@@ -825,6 +815,16 @@ export async function promptAnalyzeActions(data: AnalyzeData): Promise<void> {
           }
         } catch (err) {
           console.error(`  Could not check resting orders, so no order was placed: ${err instanceof Error ? err.message : String(err)}`);
+          break;
+        }
+
+        const side = (data.edge ?? 0) > 0 ? 'yes' : 'no';
+        const price = data.kelly.entryPriceCents;
+        const postOnly = data.kelly.execution === 'maker';
+        console.log(`  Signal: BUY ${data.kelly.contracts} ${side.toUpperCase()} @ ${price}¢${postOnly ? ' (post-only limit: rests on the book until someone sells to you)' : ''}`);
+        const confirm = await ask('  Execute? [y/n] ');
+        if (confirm.toLowerCase() !== 'y' && confirm.toLowerCase() !== 'yes') {
+          console.log('  Trade cancelled.');
           break;
         }
 
@@ -872,7 +872,7 @@ export async function promptAnalyzeActions(data: AnalyzeData): Promise<void> {
 
           logTrade(db, {
             trade_id: crypto.randomUUID(),
-            position_id: bookedSize > 0 ? positionId : '',
+            position_id: bookedSize > 0 ? positionId : null,
             order_id: order.order_id,
             ticker: data.ticker,
             action: 'buy',
