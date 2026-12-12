@@ -295,7 +295,7 @@ describe('Risk Gate', () => {
     });
 
     expect(result.passed).toBe(true);
-    expect(result.checks).toHaveLength(7);
+    expect(result.checks).toHaveLength(8);
     expect(result.checks.every((c) => c.passed)).toBe(true);
   });
 
@@ -440,6 +440,69 @@ describe('Risk Gate', () => {
     expect(result.checks.find((check) => check.name === 'configuration')?.passed).toBe(false);
     expect(result.checks.find((check) => check.name === 'kelly')?.passed).toBe(false);
     expect(result.checks.find((check) => check.name === 'liquidity')?.passed).toBe(false);
+  });
+});
+
+describe('Risk Gate price band', () => {
+  let db: Database;
+
+  beforeEach(() => {
+    db = createDb(':memory:');
+    insertRiskSnapshot(db, { timestamp: Math.floor(Date.now() / 1000), drawdown_current: 0.05 });
+    upsertEvent(db, { ticker: 'EV-1', category: 'politics', active: 1 });
+  });
+
+  function kellyAt(side: 'yes' | 'no', entryPriceCents: number): KellyResult {
+    return {
+      side,
+      fraction: 0.2,
+      adjustedFraction: 0.1,
+      contracts: 10,
+      dollarAmountCents: 10 * entryPriceCents,
+      entryPriceCents,
+      availableBankroll: 70000,
+      openExposure: 30000,
+      cashBalance: 100000,
+      portfolioValue: 100000,
+      liquidityAdjusted: false,
+    };
+  }
+
+  function band(side: 'yes' | 'no', entry: number, minEntryPriceCents?: number) {
+    const result = riskGate({
+      ticker: 'MKT-YES',
+      eventTicker: 'EV-1',
+      kelly: kellyAt(side, entry),
+      market: makeMarket(),
+      db,
+      config: minEntryPriceCents === undefined ? undefined : { minEntryPriceCents },
+    });
+    return { result, check: result.checks.find((c) => c.name === 'price_band')! };
+  }
+
+  test('blocks a YES buy below the default 15¢ floor', () => {
+    const { result, check } = band('yes', 8);
+    expect(check.passed).toBe(false);
+    expect(check.reason).toContain('longshot');
+    expect(result.passed).toBe(false);
+  });
+
+  test('blocks a cheap NO buy too', () => {
+    expect(band('no', 5).check.passed).toBe(false);
+  });
+
+  test('allows entries at or above the floor', () => {
+    expect(band('yes', 15).check.passed).toBe(true);
+    expect(band('no', 92).check.passed).toBe(true);
+  });
+
+  test('0 disables the floor', () => {
+    expect(band('yes', 3, 0).check.passed).toBe(true);
+  });
+
+  test('an out-of-range floor fails the configuration check', () => {
+    const { result } = band('yes', 50, 100);
+    expect(result.checks.find((c) => c.name === 'configuration')?.passed).toBe(false);
   });
 });
 
