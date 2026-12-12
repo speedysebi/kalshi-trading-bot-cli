@@ -15,6 +15,7 @@ export interface RiskConfig {
   maxDrawdownPct?: number;     // default 0.20
   maxPositionPct?: number;     // default 0.10
   maxSnapshotAgeSeconds?: number; // default 300
+  minEntryPriceCents?: number; // default risk.min_entry_price_cents (15); 0 disables
 }
 
 export interface RiskGateParams {
@@ -50,16 +51,18 @@ export function riskGate(params: RiskGateParams): RiskGateResult {
   const maxDrawdownPct = config?.maxDrawdownPct ?? (getBotSetting('risk.max_drawdown') as number);
   const maxPositionPct = config?.maxPositionPct ?? (getBotSetting('risk.max_position_pct') as number);
   const maxSnapshotAgeSeconds = config?.maxSnapshotAgeSeconds ?? 300;
+  const minEntryPriceCents = config?.minEntryPriceCents ?? (getBotSetting('risk.min_entry_price_cents') as number);
 
   const checks: RiskCheck[] = [];
   const limitsValid = [maxSpreadCents, minVolume24h, maxPerCategory, maxTotalPositions,
-    maxDrawdownPct, maxPositionPct, maxSnapshotAgeSeconds].every((value) => Number.isFinite(value))
+    maxDrawdownPct, maxPositionPct, maxSnapshotAgeSeconds, minEntryPriceCents].every((value) => Number.isFinite(value))
     && maxSpreadCents >= 0 && minVolume24h >= 0
     && Number.isInteger(maxPerCategory) && maxPerCategory > 0
     && Number.isInteger(maxTotalPositions) && maxTotalPositions > 0
     && maxDrawdownPct > 0 && maxDrawdownPct <= 1
     && maxPositionPct > 0 && maxPositionPct <= 1
-    && maxSnapshotAgeSeconds > 0;
+    && maxSnapshotAgeSeconds > 0
+    && minEntryPriceCents >= 0 && minEntryPriceCents < 100;
   checks.push({
     name: 'configuration',
     passed: limitsValid,
@@ -104,6 +107,27 @@ export function riskGate(params: RiskGateParams): RiskGateResult {
       : !volumeOk
         ? `24h volume ${vol24h} < min ${minVolume24h}`
         : `Spread ${spreadCents}¢, volume ${vol24h} OK`,
+  });
+
+  // 2b. Price band — don't buy longshots. Studies of Kalshi trade data find
+  // low-priced contracts win less often than their price implies, and the fee
+  // is the largest share of the stake there. Applies to whichever side
+  // (YES or NO) we'd buy.
+  // With no sized trade there is nothing to price; the kelly check above
+  // already fails the gate, so don't add a second, misleading failure.
+  const noTrade = !(kelly.contracts > 0);
+  const entryKnown = Number.isFinite(kelly.entryPriceCents) && kelly.entryPriceCents > 0;
+  const priceBandPassed = noTrade || (entryKnown && kelly.entryPriceCents >= minEntryPriceCents);
+  checks.push({
+    name: 'price_band',
+    passed: priceBandPassed,
+    reason: noTrade
+      ? 'n/a (no sized trade)'
+      : !entryKnown
+      ? 'Entry price is unavailable'
+      : priceBandPassed
+        ? `Entry ${kelly.entryPriceCents}¢ >= min ${minEntryPriceCents}¢`
+        : `Entry ${kelly.entryPriceCents}¢ ${kelly.side.toUpperCase()} is below min ${minEntryPriceCents}¢ (longshot)`,
   });
 
   checks.push({
