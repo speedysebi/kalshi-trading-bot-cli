@@ -19,6 +19,7 @@ export interface BotConfig {
     max_per_category: number;
     daily_loss_limit: number;
     bear_check_min_edge_pp: number;
+    fee_rate: number;
   };
   octagon: { daily_credit_ceiling: number; price_move_threshold: number };
   alerts: { min_edge: number; channels: string[] };
@@ -36,7 +37,7 @@ export interface BotConfig {
 
 const DEFAULTS: BotConfig = {
   scan: { interval: 60, theme: 'top50' },
-  risk: { kelly_multiplier: 0.5, min_edge_threshold: 0.05, max_position_pct: 0.10, max_spread_cents: 5, min_volume_24h: 500, liquidity_haircut: 0.50, liquidity_spread_threshold: 3, liquidity_volume_threshold: 1000, max_drawdown: 0.20, max_positions: 10, max_per_category: 3, daily_loss_limit: 200, bear_check_min_edge_pp: 15 },
+  risk: { kelly_multiplier: 0.5, min_edge_threshold: 0.05, max_position_pct: 0.10, max_spread_cents: 5, min_volume_24h: 500, liquidity_haircut: 0.50, liquidity_spread_threshold: 3, liquidity_volume_threshold: 1000, max_drawdown: 0.20, max_positions: 10, max_per_category: 3, daily_loss_limit: 200, bear_check_min_edge_pp: 15, fee_rate: 0.07 },
   octagon: { daily_credit_ceiling: 100, price_move_threshold: 0.05 },
   alerts: { min_edge: 0.05, channels: ['terminal'] },
   watch: { min_interval_minutes: 15, ticker_interval_seconds: 5 },
@@ -184,6 +185,7 @@ const NUMERIC_VALIDATORS: Record<string, (v: number) => string | null> = {
   'mandate.max_notional_per_order': (v) => v > 0 ? null : 'must be > 0',
   'mandate.max_daily_loss': (v) => v > 0 ? null : 'must be > 0',
   'risk.bear_check_min_edge_pp': (v) => v > 0 ? null : 'must be > 0',
+  'risk.fee_rate': (v) => v >= 0 && v <= 1 ? null : 'must be between 0 and 1',
   'daemon.interval_minutes': (v) => v > 0 ? null : 'must be > 0',
 };
 
