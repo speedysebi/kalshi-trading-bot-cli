@@ -225,14 +225,17 @@ export async function kellySize(params: KellySizeParams): Promise<KellyResult> {
   const maxDollar = Math.floor(maxPositionPct * availableBankroll);
   dollarAmountCents = Math.min(dollarAmountCents, maxDollar);
 
+  // Size against the all-in cost per contract so the fee comes out of the
+  // budget rather than on top of it.
+  const costPerContractCents = entryPriceCents + feePerContractCents;
   let contracts = 0;
   if (entryPriceCents > 0 && dollarAmountCents > 0) {
     if (market && supportsFractional(market) && market.tick_size > 0) {
-      const rawContracts = dollarAmountCents / entryPriceCents;
+      const rawContracts = dollarAmountCents / costPerContractCents;
       contracts =
         Math.floor(rawContracts / market.tick_size) * market.tick_size;
     } else {
-      contracts = Math.floor(dollarAmountCents / entryPriceCents);
+      contracts = Math.floor(dollarAmountCents / costPerContractCents);
     }
   }
 
@@ -244,7 +247,8 @@ export async function kellySize(params: KellySizeParams): Promise<KellyResult> {
         : 'Position too small for bankroll size')
     : undefined;
 
-  // Recalculate dollar amount based on actual contracts
+  // Recalculate dollar amount based on actual contracts (contract cost only;
+  // the estimated fee is reported separately in feePerContractCents)
   dollarAmountCents = contracts * entryPriceCents;
 
   return makeResult({

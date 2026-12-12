@@ -138,11 +138,11 @@ describe('Kelly Sizing', () => {
     // half-Kelly: ≈ 0.085492
     expect(result.adjustedFraction).toBeCloseTo(0.0825 / 0.4825 / 2, 5);
 
-    // dollarAmountCents = floor(0.085492 * 70000) = 5984, under the 7000 cap
+    // budget = floor(0.085492 * 70000) = 5984, under the 7000 cap
     // entryPriceCents = marketProb * 100 = 50 (no market obj, uses midpoint fallback)
-    // contracts = floor(5984 / 50) = 119 → 119 * 50 = 5950
-    expect(result.contracts).toBe(119);
-    expect(result.dollarAmountCents).toBe(5950);
+    // contracts = floor(5984 / (50 + 1.75)) = 115 → 115 * 50 = 5750 in contract cost
+    expect(result.contracts).toBe(115);
+    expect(result.dollarAmountCents).toBe(5750);
     expect(result.liquidityAdjusted).toBe(false);
   });
 
@@ -249,6 +249,20 @@ describe('Kelly Sizing', () => {
     const result = await kellySize({ edge: 0.10, marketProb: 0.50, market });
 
     expect(result.side).toBe('yes');
+    expect(result.contracts).toBe(0);
+    expect(result.netEdge!).toBeLessThan(0);
+    expect(result.skippedReason).toContain('threshold');
+  });
+
+  test('NO signal whose NO ask is above the model NO probability is skipped', async () => {
+    setMockBankroll(100000, 0, []);
+
+    // Model YES 0.40 → NO worth 0.60, but NO costs 0.70. The old code sized this
+    // because it used |edge| / pricingProb, which is always positive.
+    const market = makeMarket({ no_bid: 68, no_ask: 70, no_bid_dollars: '0.68', no_ask_dollars: '0.70' });
+    const result = await kellySize({ edge: -0.10, marketProb: 0.50, market });
+
+    expect(result.side).toBe('no');
     expect(result.contracts).toBe(0);
     expect(result.netEdge!).toBeLessThan(0);
     expect(result.skippedReason).toContain('threshold');
